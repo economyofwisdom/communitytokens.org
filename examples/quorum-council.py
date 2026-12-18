@@ -407,11 +407,13 @@ def run_arena(args: argparse.Namespace, api_key: str, chat_nodes: list[dict[str,
         return 1
 
     gw = args.gateway.rstrip("/")
+    room_auth = {"Authorization": f"Bearer {api_key}"}  # rooms take a key to open and post (ADR 0032)
     room_code = args.room_code.strip().lower()
     if not room_code:
         created = http_json(
             gw + "/api/rooms",
             payload={"title": args.room_title, "handle": "Orchestrator"},
+            headers=room_auth,
             timeout=20,
         )
         room_code = str(created.get("code") or "")
@@ -427,6 +429,7 @@ def run_arena(args: argparse.Namespace, api_key: str, chat_nodes: list[dict[str,
     http_json(
         gw + f"/api/rooms/{room_code}/messages",
         payload={"author": "Orchestrator", "kind": "human", "text": args.prompt},
+        headers=room_auth,
         timeout=20,
     )
 
@@ -455,6 +458,7 @@ def run_arena(args: argparse.Namespace, api_key: str, chat_nodes: list[dict[str,
                 http_json(
                     gw + f"/api/rooms/{room_code}/messages",
                     payload={"author": node["name"], "kind": "ai", "box": node["name"], "model": node["model"], "text": reply},
+                    headers=room_auth,
                     timeout=20,
                 )
                 print(f"[turn {turn+1}/{args.max_turns}] {node['name']} ({dt:.1f}s): {reply}")

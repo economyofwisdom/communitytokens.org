@@ -13,6 +13,8 @@
   const KEY_RE = /^ctk_[a-z2-7]{32}$/;
   // A box name, as the gateway accepts it: lowercase letters, digits and hyphens.
   const BOX_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/;
+  // A room message's tag: the gateway's mark for the key that posted it, new in each room.
+  const ROOM_TAG_RE = /^[a-z2-7]{5}$/;
   // A Stripe payment link, as the gateway's --donate-url accepts it.
   const DONATE_RE = /^https:\/\/(buy|donate)\.stripe\.com\/[A-Za-z0-9_\/-]+$/;
   // An engine's error for a conversation longer than the model's context: llama.cpp's server
@@ -183,7 +185,7 @@
       lastVoiceBox: "",
       gatewayName: "Vancouver Community Gateway", // the community the gateway serves: /api/site or /_/site gives the setting
       maxTokens: 0, // the answer cap: a box host's status gives it, the site's settings on the site; 0 until one does
-      room: { code: "", title: "", members: [], messages: [], seen: new Set(), es: null },
+      room: { code: "", title: "", members: [], messages: [], seen: new Set(), es: null, myTag: "" },
       personaDraft: { truncated: false, box: "", model: "", writtenAt: "", sourceContact: "" },
     };
 
@@ -720,14 +722,19 @@
 
     // getJSON reads one of the site's answers. It throws when the server cannot be reached or has
     // not answered, body included, within READ_TIMEOUT; each caller shows that as a failed check.
+    // A body makes it a POST, and a bearer key given after the body goes in Authorization.
     async function getJSON(url) {
       const body = arguments.length > 1 ? arguments[1] : undefined;
+      const bearer = arguments.length > 2 ? arguments[2] : "";
       const ctl = new AbortController();
       const timer = setTimeout(() => ctl.abort(), READ_TIMEOUT);
       const init = { cache: "no-store", signal: ctl.signal };
       if (body !== undefined) {
         init.method = "POST";
         init.headers = { "Content-Type": "application/json" };
+        if (bearer) {
+          init.headers.Authorization = "Bearer " + bearer;
+        }
         init.body = JSON.stringify(body);
       }
       try {
@@ -4951,6 +4958,13 @@
       return fallback;
     }
 
+    // memberText is a "Name #tag" member with the typed name isolated, so a right-to-left name
+    // keeps its tag beside it.
+    function memberText(m) {
+      const i = m.lastIndexOf(" #");
+      return i > 0 ? isolated(m.slice(0, i)) + m.slice(i) : isolated(m);
+    }
+
     function updateRoomUI(statusMsg) {
       const rm = state.room;
       const joined = !!rm.code;
@@ -4961,7 +4975,7 @@
         if (state.preset.isGroup) {
           ui.chatName.textContent = (rm.title || "Co-Create Room") + " (" + rm.code + ")";
         }
-        const who = rm.members.length ? "Participants: " + rm.members.join(", ") : "Share the invite link to collaborate live.";
+        const who = rm.members.length ? "Participants: " + rm.members.map(memberText).join(", ") : "Share the invite link to collaborate live.";
         ui.roomMeta.textContent = statusMsg ? statusMsg + " · " + who : who;
       } else {
         if (state.preset.isGroup) {
@@ -4972,21 +4986,59 @@
       showButtons();
     }
 
+    // roomNeedsKey tells a person who holds no key, in the room bar and by the key field, to get
+    // one first: opening a room and posting in one take a key. It returns true when no key is held.
+    function roomNeedsKey() {
+      if (key) {
+        return false;
+      }
+      ui.keyNote.textContent = "Paste an API key first.";
+      const link = el("a", "", "Get a key");
+      link.href = ui.getKey.href;
+      ui.roomMeta.replaceChildren("Paste an API key first. ", link);
+      ui.key.focus();
+      return true;
+    }
+
+    // roomPost opens a room or posts in one with the page's key. Reading a room takes the code
+    // alone, so joinRoom and the stream send no key.
+    function roomPost(url, body) {
+      return getJSON(url, body, key);
+    }
+
+    // roomRefusal is the text for a refused open or post: the gateway's own message, or fallback.
+    // A refused key is forgotten, as a box's refusal forgets it.
+    function roomRefusal(r, fallback) {
+      if (r.status === 401) {
+        forgetKey("The gateway refused this key. Paste another one.");
+        return "The gateway refused this key. Paste another one.";
+      }
+      return (r.data && r.data.error && r.data.error.message) || fallback;
+    }
+
+    // appendRoomMessage shows m once, its author or box beside the tag of the key that posted it.
+    // Before this page has posted in the room, its own lines are known by the typed name alone.
     function appendRoomMessage(m) {
       if (!m || !groupPreset || state.room.seen.has(m.id)) {
         return;
       }
       state.room.seen.add(m.id);
       state.room.messages.push(m);
-      if (m.kind === "human" && m.author && !state.room.members.includes(m.author)) {
-        state.room.members.push(m.author);
+      const tag = typeof m.tag === "string" && ROOM_TAG_RE.test(m.tag) ? " #" + m.tag : "";
+      if (m.kind === "human" && m.author) {
+        const member = m.author + tag;
+        if (!state.room.members.includes(member)) {
+          state.room.members.push(member);
+        }
       }
       const me = ui.roomHandle ? ui.roomHandle.value.trim() : "";
-      const isMe = m.kind === "human" && me && m.author.toLowerCase() === me.toLowerCase();
+      const isMe = m.kind === "human" && (state.room.myTag
+        ? m.tag === state.room.myTag
+        : !!me && String(m.author || "").toLowerCase() === me.toLowerCase());
       const cls = m.kind === "ai" ? "them" : (isMe ? "you" : "them");
       const label = m.kind === "ai"
-        ? (m.box && m.model ? m.box + " · " + m.model : (m.author || "AI"))
-        : (m.author || "Guest");
+        ? (m.box && m.model ? m.box + " · " + isolated(m.model) : isolated(m.author || "AI")) + tag
+        : isolated(m.author || "Guest") + tag;
       const body = line(groupPreset, label, cls);
       if (m.kind === "ai") {
         render(body, m.text || "", true);
@@ -5006,6 +5058,7 @@
       state.room.members = [];
       state.room.messages = [];
       state.room.seen = new Set();
+      state.room.myTag = "";
       if (groupPreset) {
         convos[groupPreset.id].el.replaceChildren();
         note(groupPreset, "meta", msg || "Create a new room or enter a room code above to start collaborating.");
@@ -5016,7 +5069,7 @@
     async function joinRoom(rawCode) {
       const code = String(rawCode || "").trim().toLowerCase();
       if (!/^[a-z0-9][a-z0-9-]{2,31}$/.test(code)) {
-        updateRoomUI("Enter a valid room code (for example cedar-4821).");
+        updateRoomUI("Enter a valid room code (for example cedar-k7m2p9qx).");
         return;
       }
       if (state.room.es) {
@@ -5035,8 +5088,9 @@
       state.room.members = Array.isArray(snap.members) ? snap.members.slice() : [];
       state.room.messages = [];
       state.room.seen = new Set();
+      state.room.myTag = "";
       convos[groupPreset.id].el.replaceChildren();
-      note(groupPreset, "meta", "Joined room " + snap.code + ". Messages are temporary and disappear when idle. Your API key stays on this page.");
+      note(groupPreset, "meta", "Joined room " + snap.code + ". Messages stay in the gateway's memory until the room is idle for 45 minutes, and anyone with the room code can read them. Your API key stays on this page.");
       for (const m of Array.isArray(snap.messages) ? snap.messages : []) {
         appendRoomMessage(m);
       }
@@ -5068,12 +5122,15 @@
     }
 
     async function createNewRoom() {
+      if (roomNeedsKey()) {
+        return;
+      }
       const handle = roomAuthor();
       updateRoomUI("Creating room...");
       try {
-        const r = await getJSON("/api/rooms", { title: "Co-Create Room", handle: handle });
+        const r = await roomPost("/api/rooms", { title: "Co-Create Room", handle: handle });
         if (!r.ok || !r.data || !r.data.code) {
-          updateRoomUI("Could not create a room right now.");
+          updateRoomUI(roomRefusal(r, "Could not create a room right now."));
           return;
         }
         await joinRoom(r.data.code);
@@ -5086,11 +5143,17 @@
       if (!state.room.code) {
         return false;
       }
+      if (roomNeedsKey()) {
+        return false;
+      }
       try {
-        const r = await getJSON("/api/rooms/" + encodeURIComponent(state.room.code) + "/messages", payload);
+        const r = await roomPost("/api/rooms/" + encodeURIComponent(state.room.code) + "/messages", payload);
         if (!r.ok || !r.data) {
-          note(groupPreset, "system", (r.data && r.data.error && r.data.error.message) || "Could not send to room.");
+          note(groupPreset, "system", roomRefusal(r, "Could not send to room."));
           return false;
+        }
+        if (typeof r.data.tag === "string" && ROOM_TAG_RE.test(r.data.tag)) {
+          state.room.myTag = r.data.tag; // this key's tag in this room
         }
         appendRoomMessage(r.data);
         updateRoomUI("Connected live");
@@ -5186,13 +5249,13 @@
         return;
       }
       if (answer.trim()) {
-        await postToRoom({
-          author: servedModel || model,
-          kind: "ai",
-          box: servedBox || boxLabelName(box),
-          model: servedModel || model,
-          text: answer.trim(),
-        });
+        const post = { author: servedModel || model, kind: "ai", model: servedModel || model, text: answer.trim() };
+        // The box goes only when the answer named it (X-CT-Box, the stream's node, or the chosen
+        // box or browser tab); the gateway refuses a box that is not enrolled or online.
+        if (servedBox) {
+          post.box = servedBox;
+        }
+        await postToRoom(post);
       }
     }
 
@@ -5204,6 +5267,9 @@
       const text = ui.message.value.trim();
       if (!text) {
         ui.message.focus();
+        return;
+      }
+      if (roomNeedsKey()) {
         return;
       }
       ui.message.value = "";
@@ -5220,6 +5286,9 @@
     ui.askAI.addEventListener("click", () => {
       const pending = ui.message.value.trim();
       if (pending) {
+        if (roomNeedsKey()) {
+          return;
+        }
         ui.message.value = "";
         postToRoom({ author: roomAuthor(), kind: "human", text: pending }).then((ok) => {
           if (ok) {

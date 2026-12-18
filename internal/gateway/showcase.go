@@ -67,18 +67,8 @@ type showcaseMeta struct {
 // peer-vouched consumer API key, so actual Community Tokens API users can publish portfolios
 // using the same single CT_API_KEY they use for /v1/chat/completions and /v1/images/generations.
 func (g *Gateway) authShowcasePublisher(ctx context.Context, w http.ResponseWriter, r *http.Request) (ownerID, ownerBox, publisher string, ok bool) {
-	raw, hasBearer := bearer(r)
-	if !hasBearer {
-		writeError(w, http.StatusUnauthorized, "invalid key")
-		return "", "", "", false
-	}
-	k, err := g.st.KeyByHash(ctx, hashSecret(raw))
-	if errors.Is(err, store.ErrNoRows) || (err == nil && k.Disabled) {
-		writeError(w, http.StatusUnauthorized, "invalid key")
-		return "", "", "", false
-	}
-	if err != nil {
-		internalError(w, "showcase auth", err)
+	k, ok := g.authKey(ctx, w, r, "showcase auth")
+	if !ok {
 		return "", "", "", false
 	}
 	trust, terr := keyTrustOf(ctx, g.st, k)

@@ -150,6 +150,16 @@ These name things and open nothing.
 |---|---|---|---|
 | `vouches` | one row per subject and voucher: the subject's type (`box` or `key`), the subject (a box name or a key id), the voucher (a box name or `steward`), the time of the latest vouch, and a revoke time only while that vouch stays revoked, since a new vouch clears it | a box's count of active vouches is public on its card as `vouches`. `GET /api/vouches` answers anyone who names a box, or a key by its label or id, with the box names (and `steward`) whose vouches count, so a key's public label links to the boxes that vouched for it. That answer, and the answers to `POST /api/vouches` and `POST /api/vouches/revoke`, name the subject as the caller sent it: a caller who sent a label gets the label back. `GET /api/vouches/mine` answers only the holder of a box's owner key, with the vouches that box gave that stand, each subject as a box name or a key's label and never a key id. The operator reads the whole table in the database | `internal/store/store.go:61-68`; `internal/store/vouches.go:44-153`; `internal/gateway/vouch.go:17-275`; `internal/gateway/api.go:149-152` |
 
+### In Co-Create rooms
+
+[ADR 0032](../adr/0032-co-create-rooms-take-a-key.md) records what a room holds and why.
+
+| Kept | Holds | Who can see it | Where in the code |
+|---|---|---|---|
+| A room, in gateway memory | the code, the title, the id of the key that opened it, a 16-byte random salt, up to 32 members as `Name #tag`, and the last 80 messages, each with its author, kind, text, box, model, tag and time | anyone with the code reads the title, members and messages through `GET /api/rooms/{code}` and its stream; the opener's key id and the salt go in no answer. A room closes after 45 minutes without a post, a restart drops every room, and SQLite and the logs hold none of it | `internal/gateway/rooms.go` |
+| A message's tag | 5 lowercase base32 characters of SHA-256 of the room's salt and the poster's key id | anyone with the code; one key's tag differs from room to room and shares nothing with the key's ledger label | `internal/gateway/rooms.go` |
+| The post gap | each key id that has posted, with the time of its last post, until the first post on the gateway 400 ms or more after it; rooms keep no client address | the gateway | `internal/gateway/rooms.go` |
+
 ### What stays out of storage
 
 | Left out | What the code does | Where in the code |
@@ -240,6 +250,20 @@ The gateway counts each `tools/call` to a directory tool once in `mcp_counts`: t
 | Location | up to 40 characters of letters, spaces, hyphens, apostrophes and periods | `internal/gateway/enroll.go:156-210` |
 | Display name and key note | 64 characters kept | `internal/gateway/api.go:40`, `:449-455` |
 | Key vouches a box gives | 20 that stand. The 21st answers 409 `This box has given 20 key vouches. Revoke one before giving another.` from `POST /api/vouches`, and the admin `vouch key ID BOX` returns the same text. Vouching again for a key the box already vouches for passes at 20, a revoke frees one, box vouches have no cap, and the steward has none. A box also gives at most 20 key vouches in 24 hours, revoked ones included: past that, 409 `This box has given 20 key vouches in the last 24 hours. Try again later.` | `internal/gateway/vouch.go`; `internal/gateway/admin.go`; `internal/store/vouches.go` |
+
+### Co-Create rooms (gateway apex)
+
+| Limit | Value | Where in the code |
+|---|---|---|
+| Who opens a room and posts in one | an enabled key, consumer or owner, as `Authorization: Bearer`; a missing, unknown or disabled key gets 401 `invalid key`. Reading a room and its stream take the room code alone | `internal/gateway/rooms.go`; `internal/gateway/vouch.go` (`authKey`) |
+| Room code | one of 16 words, a hyphen and 8 characters drawn with `crypto/rand` from `23456789abcdefghjkmnpqrstuvwxyz`: 16 times 31^8 codes, about 2^43.6 | `internal/gateway/rooms.go` |
+| Open rooms per key | 3; a fourth open from that key gets 429 | `internal/gateway/rooms.go` |
+| Open rooms on the gateway | 32. A full gateway first drops rooms idle for more than 45 minutes, then closes the least recently touched room that has no live stream; when every room has a stream, the open gets 503 `every room is in use: try again later` | `internal/gateway/rooms.go` |
+| Gap between posts | 400 ms per key id; a post inside it gets 429 | `internal/gateway/rooms.go` |
+| Room lifetime | 45 minutes from the last post; a gateway restart drops every room | `internal/gateway/rooms.go` |
+| Messages and members a room keeps | the last 80 messages; 32 members | `internal/gateway/rooms.go` |
+| Sizes | title 64 characters, typed name 32, message 4,000, model 64; a typed name and a model lose `#` and the signs that read as one (U+FE5F, U+FF03 and U+266F); request body 64 KiB | `internal/gateway/rooms.go`; `internal/gateway/api.go:38` |
+| Box an AI post names | an enrolled, enabled box or the id of an online browser tab, otherwise 400; a post may name no box | `internal/gateway/rooms.go` |
 
 ### Public reads
 
@@ -350,6 +374,7 @@ Each row states what the code does today, with its location.
 - `internal/gateway/proxy.go`
 - `internal/gateway/admin.go`
 - `internal/gateway/vouch.go`
+- `internal/gateway/rooms.go`
 - `internal/store/store.go`
 - `internal/store/vouches.go`
 - `internal/proto/frame.go`

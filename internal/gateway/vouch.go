@@ -86,8 +86,10 @@ func (g *Gateway) authOwnerBox(ctx context.Context, w http.ResponseWriter, r *ht
 	return g.authOwnerBoxAs(ctx, w, r, http.StatusForbidden)
 }
 
-// authOwnerBoxAs is authOwnerBox answering notOwner to a key that holds no box.
-func (g *Gateway) authOwnerBoxAs(ctx context.Context, w http.ResponseWriter, r *http.Request, notOwner int) (store.Key, bool) {
+// authKey returns the enabled key that Authorization: Bearer <key> names, consumer or owner. A
+// missing, unknown or disabled key gets 401 "invalid key"; a failed lookup gets 500, logged as
+// what.
+func (g *Gateway) authKey(ctx context.Context, w http.ResponseWriter, r *http.Request, what string) (store.Key, bool) {
 	raw, ok := bearer(r)
 	if !ok {
 		writeError(w, http.StatusUnauthorized, "invalid key")
@@ -99,7 +101,16 @@ func (g *Gateway) authOwnerBoxAs(ctx context.Context, w http.ResponseWriter, r *
 		return store.Key{}, false
 	}
 	if err != nil {
-		internalError(w, "vouch auth", err)
+		internalError(w, what, err)
+		return store.Key{}, false
+	}
+	return k, true
+}
+
+// authOwnerBoxAs is authOwnerBox answering notOwner to a key that holds no box.
+func (g *Gateway) authOwnerBoxAs(ctx context.Context, w http.ResponseWriter, r *http.Request, notOwner int) (store.Key, bool) {
+	k, ok := g.authKey(ctx, w, r, "vouch auth")
+	if !ok {
 		return store.Key{}, false
 	}
 	if k.OwnerBox == "" {

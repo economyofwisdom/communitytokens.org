@@ -1,8 +1,11 @@
 package gateway
 
 import (
+	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 	"net/http"
@@ -11,10 +14,15 @@ import (
 	"sync"
 	"time"
 	"unicode"
+
+	"github.com/past5/communitytokens.org/internal/store"
 )
 
+// Co-Create rooms (ADR 0032): opening a room and posting in one take an enabled key; reading a
+// room and its stream take the room code alone.
 const (
 	maxRooms        = 32
+	maxRoomsPerKey  = 3
 	roomTTL         = 45 * time.Minute
 	maxRoomMessages = 80
 	maxRoomMembers  = 32
@@ -24,6 +32,12 @@ const (
 	maxRoomModel    = 64
 	roomPostGap     = 400 * time.Millisecond
 	roomKeepalive   = 20 * time.Second
+	roomSaltBytes   = 16
+	roomTagLen      = 5
+	roomCodeLen     = 8
+	// roomCodeAlphabet is the lowercase letters and digits less 0, 1, i, l and o, which read
+	// alike. A word and 8 of these give 16 * 31^8 codes, about 2^43.6.
+	roomCodeAlphabet = "23456789abcdefghjkmnpqrstuvwxyz"
 )
 
 var roomWords = []string{
@@ -36,7 +50,7 @@ var roomCodeRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{2,31}$`)
 func validRoomCode(s string) bool { return roomCodeRE.MatchString(s) }
 
 // roomMessage is one ephemeral message inside a co-creative group room. Kept strictly in memory;
-// never written to SQLite or logged.
+// never written to SQLite or logged. Tag marks the key that posted it (chatRoom.tag).
 type roomMessage struct {
 	ID     int64     `json:"id"`
 	Author string    `json:"author"`
@@ -44,9 +58,11 @@ type roomMessage struct {
 	Text   string    `json:"text"`
 	Box    string    `json:"box,omitempty"`
 	Model  string    `json:"model,omitempty"`
+	Tag    string    `json:"tag"`
 	TS     time.Time `json:"ts"`
 }
 
+// roomSnapshot is a room as readers see it. Each member reads "Name #tag".
 type roomSnapshot struct {
 	Code      string        `json:"code"`
 	Title     string        `json:"title"`
@@ -55,9 +71,13 @@ type roomSnapshot struct {
 	CreatedAt time.Time     `json:"created_at"`
 }
 
+// chatRoom is one open room. opener (the id of the key that opened it) and salt stay in the
+// gateway and go in no answer.
 type chatRoom struct {
 	code      string
 	title     string
+	opener    string
+	salt      []byte
 	createdAt time.Time
 	touchedAt time.Time
 	nextID    int64
@@ -70,21 +90,55 @@ type chatRoom struct {
 type roomState struct {
 	mu     sync.Mutex
 	rooms  map[string]*chatRoom
-	lastBy map[string]time.Time // client IP -> last post time
+	lastBy map[string]time.Time // key id -> last post time, dropped by the first post a gap or more later
 }
 
 func randomRoomCode() string {
-	w := roomWords[randInt(len(roomWords))]
-	n := 1000 + randInt(9000)
-	return fmt.Sprintf("%s-%d", w, n)
+	var b strings.Builder
+	b.WriteString(roomWords[randInt(len(roomWords))])
+	b.WriteByte('-')
+	for range roomCodeLen {
+		b.WriteByte(roomCodeAlphabet[randInt(len(roomCodeAlphabet))])
+	}
+	return b.String()
 }
 
 func randInt(maxN int) int {
 	n, err := rand.Int(rand.Reader, big.NewInt(int64(maxN)))
 	if err != nil {
-		return 0
+		panic(err) // crypto/rand does not fail on supported systems
 	}
 	return int(n.Int64())
+}
+
+func newRoomSalt() []byte {
+	b := make([]byte, roomSaltBytes)
+	if _, err := rand.Read(b); err != nil {
+		panic(err) // crypto/rand does not fail on supported systems
+	}
+	return b
+}
+
+// tag is the mark keyID's posts carry in this room: 5 lowercase base32 characters of
+// SHA-256(salt, key id). Each room has its own salt, so one key's tag differs from room to room
+// and shares nothing with the key's ledger label.
+func (rm *chatRoom) tag(keyID string) string {
+	sum := sha256.Sum256(append(append([]byte{}, rm.salt...), keyID...))
+	return strings.ToLower(b32.EncodeToString(sum[:]))[:roomTagLen]
+}
+
+// cleanRoomName cleans a typed name or a model as banter cleans a line, and drops '#' and the
+// signs that read as one: U+FE5F and U+FF03, which NFKC folds to '#', and U+266F. The gateway's
+// tag then comes last and alone.
+func cleanRoomName(s string, limit int) string {
+	s = strings.Map(func(r rune) rune {
+		switch r {
+		case '#', '\ufe5f', '\uff03', '\u266f':
+			return -1
+		}
+		return r
+	}, s)
+	return cleanBanterText(s, limit)
 }
 
 // cleanRoomMessage strips control and bidi formatting characters while preserving intentional
@@ -111,46 +165,81 @@ func cleanRoomMessage(s string, limit int) string {
 	return out
 }
 
-func (rs *roomState) pruneLocked(now time.Time) {
+// closeLocked ends code's streams and drops the room.
+func (rs *roomState) closeLocked(code string) {
+	for ch := range rs.rooms[code].subs {
+		close(ch)
+	}
+	delete(rs.rooms, code)
+}
+
+// expireLocked drops every room idle for longer than roomTTL.
+func (rs *roomState) expireLocked(now time.Time) {
 	for code, rm := range rs.rooms {
 		if now.Sub(rm.touchedAt) > roomTTL {
-			for ch := range rm.subs {
-				close(ch)
-			}
-			delete(rs.rooms, code)
+			rs.closeLocked(code)
 		}
-	}
-	for len(rs.rooms) >= maxRooms {
-		var oldestCode string
-		var oldestAt time.Time
-		for code, rm := range rs.rooms {
-			if oldestCode == "" || rm.touchedAt.Before(oldestAt) {
-				oldestCode, oldestAt = code, rm.touchedAt
-			}
-		}
-		if oldestCode == "" {
-			break
-		}
-		for ch := range rs.rooms[oldestCode].subs {
-			close(ch)
-		}
-		delete(rs.rooms, oldestCode)
 	}
 }
 
-func (rm *chatRoom) addMember(name string) {
+// makeSpaceLocked closes the least recently touched room that has no live stream until fewer than
+// maxRooms remain. It reports false when every room has a stream: a watched room stays open.
+func (rs *roomState) makeSpaceLocked() bool {
+	for len(rs.rooms) >= maxRooms {
+		var code string
+		var at time.Time
+		for c, rm := range rs.rooms {
+			if len(rm.subs) > 0 {
+				continue
+			}
+			if code == "" || rm.touchedAt.Before(at) {
+				code, at = c, rm.touchedAt
+			}
+		}
+		if code == "" {
+			return false
+		}
+		rs.closeLocked(code)
+	}
+	return true
+}
+
+// openedByLocked counts the open rooms that keyID opened.
+func (rs *roomState) openedByLocked(keyID string) int {
+	n := 0
+	for _, rm := range rs.rooms {
+		if rm.opener == keyID {
+			n++
+		}
+	}
+	return n
+}
+
+// pruneGapsLocked drops each post time roomPostGap old or older. Each post calls it, so a key id
+// stays in lastBy until the first post on the gateway a gap or more after its own.
+func (rs *roomState) pruneGapsLocked(now time.Time) {
+	for id, at := range rs.lastBy {
+		if now.Sub(at) >= roomPostGap {
+			delete(rs.lastBy, id)
+		}
+	}
+}
+
+// addMember lists name with its poster's tag, once.
+func (rm *chatRoom) addMember(name, tag string) {
 	if name == "" {
 		return
 	}
+	member := name + " #" + tag
 	for _, m := range rm.members {
-		if strings.EqualFold(m, name) {
+		if strings.EqualFold(m, member) {
 			return
 		}
 	}
 	if len(rm.members) >= maxRoomMembers {
 		rm.members = rm.members[1:]
 	}
-	rm.members = append(rm.members, name)
+	rm.members = append(rm.members, member)
 }
 
 func (rm *chatRoom) snapshot() roomSnapshot {
@@ -165,8 +254,31 @@ func (rm *chatRoom) snapshot() roomSnapshot {
 	}
 }
 
-// createRoom opens a new ephemeral co-creative group room (POST /api/rooms).
+// roomBoxKnown reports whether name is an enrolled, enabled box or an online browser tab.
+func (g *Gateway) roomBoxKnown(ctx context.Context, name string) (bool, error) {
+	g.browserNodes.mu.Lock()
+	_, online := g.browserNodes.nodes[name]
+	g.browserNodes.mu.Unlock()
+	if online {
+		return true, nil
+	}
+	b, err := g.st.GetBox(ctx, name)
+	if errors.Is(err, store.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return !b.Disabled, nil
+}
+
+// createRoom opens a new ephemeral co-creative group room (POST /api/rooms). It takes an enabled
+// key, and one key holds at most maxRoomsPerKey open rooms.
 func (g *Gateway) createRoom(w http.ResponseWriter, r *http.Request) {
+	k, ok := g.authKey(context.WithoutCancel(r.Context()), w, r, "room auth")
+	if !ok {
+		return
+	}
 	var req struct {
 		Title  string `json:"title"`
 		Handle string `json:"handle"`
@@ -180,14 +292,26 @@ func (g *Gateway) createRoom(w http.ResponseWriter, r *http.Request) {
 	if title == "" {
 		title = "Co-Create Room"
 	}
-	handle := cleanBanterText(req.Handle, maxRoomAuthor)
+	handle := cleanRoomName(req.Handle, maxRoomAuthor)
 	now := g.now().UTC()
 
 	g.rooms.mu.Lock()
 	if g.rooms.rooms == nil {
 		g.rooms.rooms = map[string]*chatRoom{}
 	}
-	g.rooms.pruneLocked(now)
+	g.rooms.expireLocked(now)
+	if g.rooms.openedByLocked(k.ID) >= maxRoomsPerKey {
+		g.rooms.mu.Unlock()
+		writeError(w, http.StatusTooManyRequests, fmt.Sprintf(
+			"this key has %d open rooms: use one of them, or wait until one is idle for %d minutes",
+			maxRoomsPerKey, int(roomTTL/time.Minute)))
+		return
+	}
+	if !g.rooms.makeSpaceLocked() {
+		g.rooms.mu.Unlock()
+		writeError(w, http.StatusServiceUnavailable, "every room is in use: try again later")
+		return
+	}
 	var code string
 	for range 10 {
 		cand := randomRoomCode()
@@ -204,13 +328,15 @@ func (g *Gateway) createRoom(w http.ResponseWriter, r *http.Request) {
 	rm := &chatRoom{
 		code:      code,
 		title:     title,
+		opener:    k.ID,
+		salt:      newRoomSalt(),
 		createdAt: now,
 		touchedAt: now,
 		members:   []string{},
 		messages:  []roomMessage{},
 		subs:      map[chan roomMessage]struct{}{},
 	}
-	rm.addMember(handle)
+	rm.addMember(handle, rm.tag(k.ID))
 	g.rooms.rooms[code] = rm
 	snap := rm.snapshot()
 	g.rooms.mu.Unlock()
@@ -229,10 +355,7 @@ func (g *Gateway) getRoom(w http.ResponseWriter, r *http.Request) {
 	g.rooms.mu.Lock()
 	rm, ok := g.rooms.rooms[code]
 	if ok && now.Sub(rm.touchedAt) > roomTTL {
-		for ch := range rm.subs {
-			close(ch)
-		}
-		delete(g.rooms.rooms, code)
+		g.rooms.closeLocked(code)
 		ok = false
 	}
 	if !ok {
@@ -247,8 +370,14 @@ func (g *Gateway) getRoom(w http.ResponseWriter, r *http.Request) {
 }
 
 // postRoomMessage appends a human or AI message to a room and broadcasts it to all live listeners
-// (POST /api/rooms/{code}/messages).
+// (POST /api/rooms/{code}/messages). It takes an enabled key, and the message carries that key's
+// tag in this room.
 func (g *Gateway) postRoomMessage(w http.ResponseWriter, r *http.Request) {
+	sctx := context.WithoutCancel(r.Context())
+	k, ok := g.authKey(sctx, w, r, "room auth")
+	if !ok {
+		return
+	}
 	code := strings.ToLower(strings.TrimSpace(r.PathValue("code")))
 	if !validRoomCode(code) {
 		writeError(w, http.StatusBadRequest, "invalid room code")
@@ -264,7 +393,7 @@ func (g *Gateway) postRoomMessage(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, maxJSONBody, &req) {
 		return
 	}
-	author := cleanBanterText(req.Author, maxRoomAuthor)
+	author := cleanRoomName(req.Author, maxRoomAuthor)
 	if author == "" {
 		writeError(w, http.StatusBadRequest, "author is required")
 		return
@@ -283,19 +412,30 @@ func (g *Gateway) postRoomMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	box := strings.ToLower(strings.TrimSpace(req.Box))
-	if box != "" && !validBoxName(box) {
-		writeError(w, http.StatusBadRequest, "invalid box name")
-		return
+	if box != "" {
+		if !validBoxName(box) {
+			writeError(w, http.StatusBadRequest, "invalid box name")
+			return
+		}
+		known, err := g.roomBoxKnown(sctx, box)
+		if err != nil {
+			internalError(w, "room box", err)
+			return
+		}
+		if !known {
+			writeError(w, http.StatusBadRequest, "unknown box: name an enrolled box or an online browser tab, or leave the box out")
+			return
+		}
 	}
-	model := cleanBanterText(req.Model, maxRoomModel)
+	model := cleanRoomName(req.Model, maxRoomModel)
 	now := g.now().UTC()
-	ip := clientIP(r)
 
 	g.rooms.mu.Lock()
 	if g.rooms.lastBy == nil {
 		g.rooms.lastBy = map[string]time.Time{}
 	}
-	if prev, seen := g.rooms.lastBy[ip]; seen && now.Sub(prev) < roomPostGap {
+	g.rooms.pruneGapsLocked(now)
+	if _, seen := g.rooms.lastBy[k.ID]; seen {
 		g.rooms.mu.Unlock()
 		writeError(w, http.StatusTooManyRequests, "slow down between room messages")
 		return
@@ -306,7 +446,7 @@ func (g *Gateway) postRoomMessage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "room not found or expired")
 		return
 	}
-	g.rooms.lastBy[ip] = now
+	g.rooms.lastBy[k.ID] = now
 	rm.touchedAt = now
 	rm.nextID++
 	msg := roomMessage{
@@ -316,10 +456,11 @@ func (g *Gateway) postRoomMessage(w http.ResponseWriter, r *http.Request) {
 		Text:   text,
 		Box:    box,
 		Model:  model,
+		Tag:    rm.tag(k.ID),
 		TS:     now,
 	}
 	if kind == "human" {
-		rm.addMember(author)
+		rm.addMember(author, msg.Tag)
 	}
 	rm.messages = append(rm.messages, msg)
 	if len(rm.messages) > maxRoomMessages {

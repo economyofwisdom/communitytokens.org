@@ -1448,3 +1448,187 @@ func chatCommandsWalk(t *testing.T, vp chatViewport) {
 		t.Error(pr)
 	}
 }
+
+// TestChatRooms walks a Co-Create room on the site's /messenger (ADR 0032). With no key the room
+// bar says to get one and the page asks the gateway nothing. A key the gateway refuses is
+// forgotten; a key that holds 3 open rooms reads the gateway's own words and stays. In a room
+// opened with a key, each line and member shows the tag of the key that posted it beside the
+// isolated name: a second key that types the same name is another member, on a line marked as
+// someone else's, and the model's answer names the box that served it and carries the asker's tag.
+// Opening and posting send the key; reading and the stream send none, and no address holds it.
+func TestChatRooms(t *testing.T) {
+	if os.Getenv("CT_BROWSER") != "1" {
+		t.Skip("set CT_BROWSER=1 to run the browser test: it starts headless Chrome")
+	}
+	var mu sync.Mutex
+	var calls []string // "<method> <path after /api/rooms> key=<sent>"
+	s := startChatSiteWith(t, func(h http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/api/rooms") {
+				mu.Lock()
+				calls = append(calls, fmt.Sprintf("%s %s key=%t", r.Method, strings.TrimPrefix(r.URL.Path, "/api/rooms"),
+					r.Header.Get("Authorization") != ""))
+				mu.Unlock()
+			}
+			h.ServeHTTP(w, r)
+		})
+	})
+	roomCalls := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(calls)
+	}
+	eng := startChatEngine(t)
+	env := chatEnroll(t, s, eng.url, &chatBuffer{})
+	runCtx, stopAgent := context.WithCancel(context.Background())
+	ran := make(chan struct{})
+	go func() {
+		defer close(ran)
+		if err := agent.Run(runCtx, env); err != nil {
+			t.Errorf("run: %v", err)
+		}
+	}()
+	t.Cleanup(func() {
+		stopAgent()
+		<-ran
+	})
+	var keys [3]string
+	for i := range keys {
+		var k struct {
+			Key string `json:"key"`
+		}
+		chatPost(t, s, "/api/keys", map[string]any{"accept": true, "label": "rooms " + strconv.Itoa(i)}, nil, &k)
+		keys[i] = k.Key
+	}
+	mine, theirs, busy := keys[0], keys[1], keys[2]
+	bearerOf := func(k string) map[string]string { return map[string]string{"Authorization": "Bearer " + k} }
+	for range 3 {
+		var rm map[string]any
+		chatPost(t, s, "/api/rooms", map[string]string{"title": "Busy"}, bearerOf(busy), &rm)
+	}
+	opened := len(roomCalls())
+
+	p := newChatTab(t, chatViewport{name: "rooms", width: 1920, height: 1080, scale: 1})
+	p.open(s.origin + "/messenger")
+	p.wait("connected", `document.querySelector("#status").textContent === "Connected to the Vancouver Community Gateway"`, 15*time.Second)
+	p.click(`.contact[data-preset="group"]`)
+	p.typeInto("#room-handle", "Sev")
+	const meta = `document.querySelector("#room-meta").textContent`
+
+	// 1. No key: the room bar says to get one, with the key field's link.
+	p.click("#room-new")
+	p.wait("the room bar to ask for a key", meta+` === "Paste an API key first. Get a key"`, 5*time.Second)
+	if got, want := p.eval("the room bar's link", `document.querySelector("#room-meta a").href`), s.origin+"/#get-an-api-key"; got != want {
+		t.Errorf("the room bar links %q, want the key field's link %q", got, want)
+	}
+	if got := roomCalls()[opened:]; len(got) != 0 {
+		t.Errorf("with no key the page called %q", got)
+	}
+
+	// 2. A made-up key: the gateway refuses it, and the page forgets it.
+	const refused = "The gateway refused this key. Paste another one."
+	p.expect("/api/rooms", http.StatusUnauthorized)
+	p.typeInto("#key", "ctk_"+strings.Repeat("a", 32))
+	p.click("#key-use")
+	p.click("#room-new")
+	p.wait("the refusal", meta+` === "`+refused+`"`, 5*time.Second)
+	if !p.check("the key is forgotten", `!document.querySelector("#key-ask").hidden && document.querySelector("#key-held").hidden &&
+		document.querySelector("#key-note").textContent === "`+refused+`"`) {
+		t.Fatal("the page kept a key the gateway refused")
+	}
+
+	// 3. A key that holds 3 open rooms: the room bar shows the gateway's words, and the key stays.
+	p.expect("/api/rooms", http.StatusTooManyRequests)
+	p.typeInto("#key", busy)
+	p.click("#key-use")
+	p.click("#room-new")
+	p.wait("the gateway's words", meta+`.startsWith("this key has 3 open rooms")`, 5*time.Second)
+	if !p.check("the key stays", `document.querySelector("#key-ask").hidden && !document.querySelector("#key-held").hidden`) {
+		t.Fatal("the page forgot a key the gateway did not refuse")
+	}
+	p.click("#key-forget")
+
+	// 4. A room opened with a key, and a line of mine.
+	p.typeInto("#key", mine)
+	p.click("#key-use")
+	p.click("#room-new")
+	p.wait("the room to open", `document.querySelector("#room-code-badge").textContent !== ""`, 10*time.Second)
+	code := p.text("#room-code-badge")
+	if !regexp.MustCompile(`^[a-z]+-[23456789abcdefghjkmnpqrstuvwxyz]{8}$`).MatchString(code) {
+		t.Errorf("room code %q is not a word, a hyphen and 8 code characters", code)
+	}
+	p.send("hello room", false)
+	// The page learns its tag from the gateway's answer to the post, which ends this fetch.
+	p.wait("the answer to my post", `performance.getEntriesByType("resource").some(e => e.name.endsWith("/api/rooms/`+code+`/messages"))`, 10*time.Second)
+	pause(t.Context(), 300*time.Millisecond)
+
+	// 5. A second key posts under the same typed name.
+	var their struct {
+		Tag string `json:"tag"`
+	}
+	chatPost(t, s, "/api/rooms/"+code+"/messages", map[string]string{"author": "Sev", "text": "I am Sev too"}, bearerOf(theirs), &their)
+	const jsRoomLines = `[...` + jsConvo + `.querySelectorAll(".line")].map(e => e.className + " | " + e.textContent)`
+	p.wait("their line", jsRoomLines+`.length >= 2`, 10*time.Second)
+
+	// 6. Ask AI, past the gap between posts.
+	pause(t.Context(), roomGap)
+	p.click("#ask-ai")
+	p.wait("the model's line", jsRoomLines+`.length >= 3`, 20*time.Second)
+
+	lines := chatRun(p, "room lines", chromedp.Evaluate[[]string](jsRoomLines))
+	if len(lines) != 3 {
+		t.Fatalf("room lines %q, want 3", lines)
+	}
+	m := regexp.MustCompile(`^line you \| \x{2068}Sev\x{2069} #([a-z2-7]{5}) \([^)]*\): hello room$`).FindStringSubmatch(lines[0])
+	if m == nil {
+		t.Fatalf("my line %q", lines[0])
+	}
+	myTag := m[1]
+	if their.Tag == myTag || !regexp.MustCompile(`^line them \| \x{2068}Sev\x{2069} #`+their.Tag+` \([^)]*\): I am Sev too$`).MatchString(lines[1]) {
+		t.Errorf("their line %q, want theirs with tag %q beside mine %q", lines[1], their.Tag, myTag)
+	}
+	if !regexp.MustCompile(`^line them \| ` + chatBox + ` · \x{2068}` + regexp.QuoteMeta(chatModel) + `\x{2069} #` + myTag + ` \([^)]*\): Two screens glow`).MatchString(lines[2]) {
+		t.Errorf("the model's line %q, want %s, the model and my tag %q", lines[2], chatBox, myTag)
+	}
+	if got, want := p.text("#room-meta"), "Connected live · Participants: \u2068Sev\u2069 #"+myTag+", \u2068Sev\u2069 #"+their.Tag; got != want {
+		t.Errorf("room bar %q, want %q", got, want)
+	}
+
+	var gets, posts int
+	for _, c := range roomCalls()[opened:] {
+		switch {
+		case strings.HasPrefix(c, "GET ") && strings.HasSuffix(c, " key=false"):
+			gets++
+		case strings.HasPrefix(c, "POST ") && strings.HasSuffix(c, " key=true"):
+			posts++
+		default:
+			t.Errorf("room call %q: posts send the key, reads send none", c)
+		}
+	}
+	// Posts: three opens (refused, at the limit, mine), my line, their line and the model's line.
+	if !slices.Contains(roomCalls(), "GET /"+code+"/stream key=false") || gets < 2 || posts != 6 {
+		t.Errorf("room calls %q, want the stream, a read and 6 posts", roomCalls()[opened:])
+	}
+	if !p.check("no storage", `localStorage.length === 0 && sessionStorage.length === 0 && document.cookie === ""`) {
+		t.Error("the page stored something")
+	}
+	p.collectCSP()
+	for _, v := range p.csp {
+		p.fail("CSP violation: %s", v)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, u := range p.urls {
+		for _, k := range keys {
+			if strings.Contains(u, k[4:]) {
+				t.Errorf("a key is in the address %s", u)
+			}
+		}
+	}
+	for _, pr := range p.problems {
+		t.Error(pr)
+	}
+}
+
+// roomGap is longer than the gateway's gap between one key's room posts (400 ms).
+const roomGap = 500 * time.Millisecond

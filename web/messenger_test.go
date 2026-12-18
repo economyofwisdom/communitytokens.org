@@ -503,6 +503,110 @@ func TestChatGroupRoomsAndUX(t *testing.T) {
 	}
 }
 
+// chatFunc is the body of the messenger function named name, at the page script's indent.
+func chatFunc(t *testing.T, js, name string) string {
+	t.Helper()
+	body := regexp.MustCompile(`(?s)\n    (async )?function ` + name + `\([^)]*\) \{\n.*?\n    \}\n`).FindString(js)
+	if body == "" {
+		t.Fatalf("messenger.js has no function %s", name)
+	}
+	return body
+}
+
+// TestChatRoomsTakeAKey pins the room code in messenger.js (ADR 0032). Opening a room and posting
+// in one send the page's key in Authorization, and with no key the room bar says to get one, in
+// the key field's words and with its link. A refusal shows the gateway's own words, and a 401
+// forgets the key. A human or AI line's label and a member end in the tag, with the typed name
+// isolated, and once the page has posted, its own lines are known by its tag. An AI post names a
+// box only when the answer named one. The join note says what the gateway holds and for how long,
+// and the hint shows a code of the new shape. TestChatRooms in test/browser walks the same steps
+// in Chrome.
+func TestChatRoomsTakeAKey(t *testing.T) {
+	js := readChat(t, "messenger.js")
+	getJSON := chatFunc(t, js, "getJSON")
+	if !strings.Contains(getJSON, `init.headers.Authorization = "Bearer " + bearer;`) {
+		t.Error("getJSON cannot send a bearer key")
+	}
+	roomPost := chatFunc(t, js, "roomPost")
+	if !strings.Contains(roomPost, "return getJSON(url, body, key);") {
+		t.Errorf("roomPost does not send the page's key: %s", roomPost)
+	}
+	for _, name := range []string{"createNewRoom", "postToRoom"} {
+		body := chatFunc(t, js, name)
+		if !strings.Contains(body, `await roomPost("/api/rooms`) || strings.Contains(body, "getJSON(") {
+			t.Errorf("%s does not open or post through roomPost", name)
+		}
+	}
+	needsKey := chatFunc(t, js, "roomNeedsKey")
+	for _, want := range []string{`"Paste an API key first."`, `"Get a key"`, `ui.getKey.href`, `ui.roomMeta.replaceChildren(`} {
+		if !strings.Contains(needsKey, want) {
+			t.Errorf("roomNeedsKey lacks %s", want)
+		}
+	}
+	for _, name := range []string{"createNewRoom", "postToRoom", "sendRoomInput"} {
+		if !strings.Contains(chatFunc(t, js, name), "if (roomNeedsKey()) {") {
+			t.Errorf("%s goes ahead with no key", name)
+		}
+	}
+
+	refusal := chatFunc(t, js, "roomRefusal")
+	for _, want := range []string{"if (r.status === 401) {\n        forgetKey(\"The gateway refused this key. Paste another one.\");",
+		`return (r.data && r.data.error && r.data.error.message) || fallback;`} {
+		if !strings.Contains(refusal, want) {
+			t.Errorf("roomRefusal lacks %s", want)
+		}
+	}
+	for name, want := range map[string]string{
+		"createNewRoom": `updateRoomUI(roomRefusal(r, "Could not create a room right now."));`,
+		"postToRoom":    `note(groupPreset, "system", roomRefusal(r, "Could not send to room."));`,
+	} {
+		if !strings.Contains(chatFunc(t, js, name), want) {
+			t.Errorf("%s does not show the gateway's refusal: want %s", name, want)
+		}
+	}
+
+	appendMsg := chatFunc(t, js, "appendRoomMessage")
+	for _, want := range []string{`ROOM_TAG_RE.test(m.tag) ? " #" + m.tag : ""`, `const member = m.author + tag;`,
+		`state.room.members.push(member);`, `isolated(m.author || "Guest") + tag`,
+		`(m.box && m.model ? m.box + " · " + isolated(m.model) : isolated(m.author || "AI")) + tag`,
+		`m.kind === "human" && (state.room.myTag` + "\n        ? m.tag === state.room.myTag"} {
+		if !strings.Contains(appendMsg, want) {
+			t.Errorf("appendRoomMessage lacks %s", want)
+		}
+	}
+	if !strings.Contains(chatFunc(t, js, "postToRoom"), "state.room.myTag = r.data.tag;") {
+		t.Error("postToRoom does not keep the tag the gateway gave this page's post")
+	}
+	for _, name := range []string{"joinRoom", "leaveRoom"} {
+		if !strings.Contains(chatFunc(t, js, name), `state.room.myTag = "";`) {
+			t.Errorf("%s keeps the last room's tag", name)
+		}
+	}
+	if !strings.Contains(chatFunc(t, js, "memberText"), `return i > 0 ? isolated(m.slice(0, i)) + m.slice(i) : isolated(m);`) {
+		t.Error("memberText does not isolate the typed name")
+	}
+	if !strings.Contains(chatFunc(t, js, "updateRoomUI"), `"Participants: " + rm.members.map(memberText).join(", ")`) {
+		t.Error("the member list does not go through memberText")
+	}
+	if !strings.Contains(js, "const ROOM_TAG_RE = /^[a-z2-7]{5}$/;") {
+		t.Error("messenger.js has no ROOM_TAG_RE")
+	}
+
+	ask := chatFunc(t, js, "askRoomAI")
+	if strings.Contains(ask, "servedBox || boxLabelName(box)") || !strings.Contains(ask, "if (servedBox) {\n          post.box = servedBox;") {
+		t.Error("askRoomAI names a box it does not know")
+	}
+
+	join := chatFunc(t, js, "joinRoom")
+	if !strings.Contains(join, `". Messages stay in the gateway's memory until the room is idle for 45 minutes, and anyone with the room code can read them.`) {
+		t.Error("the join note does not say what the gateway holds")
+	}
+	hint := regexp.MustCompile(`for example ([a-z]+-[23456789abcdefghjkmnpqrstuvwxyz]{8})\)`).FindStringSubmatch(join)
+	if hint == nil {
+		t.Error("the room hint's example code is not a word, a hyphen and 8 code characters")
+	}
+}
+
 // TestChatCouncilSupport verifies /council fans out across online chat boxes via callBox and
 // synthesizes a consensus answer without adding extra fetch sites.
 func TestChatCouncilSupport(t *testing.T) {

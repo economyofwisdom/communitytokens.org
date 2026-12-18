@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"net/http"
 	"net/http/httptest"
@@ -199,7 +200,9 @@ func TestCommunityChroniclesPipeline(t *testing.T) {
 			Tasks int    `json:"tasks"`
 		} `json:"credits"`
 		Events []struct {
-			Filename      string `json:"filename"`
+			PanelBoxes    [][4]int `json:"panel_boxes"`
+			PanelSource   string   `json:"panel_source"`
+			Filename      string   `json:"filename"`
 			HumanMetadata struct {
 				EventName string `json:"event_name"`
 			} `json:"human_metadata"`
@@ -302,4 +305,87 @@ func TestCommunityChroniclesPipeline(t *testing.T) {
 	if got := calls.Load(); got != callsBeforeResume {
 		t.Errorf("--resume made %d unexpected extra chat calls (want 0)", got-callsBeforeResume)
 	}
+
+	t.Run("curator panel boxes", func(t *testing.T) {
+		if err := exec.CommandContext(t.Context(), py, "-c", "import PIL").Run(); err != nil {
+			t.Skip("panel cropping requires Pillow")
+		}
+		archive, err := os.OpenRoot(outDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = archive.Close() })
+		const filename = "002_standalone.png"
+		run := func(boxes string, wantCalls int64, valid bool, flags ...string) {
+			t.Helper()
+			input := []byte(`{"002_standalone.png":{"panel_boxes":` + boxes + `}}`)
+			if err := os.WriteFile(eventsPath, input, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			before := calls.Load()
+			args := append([]string{script, "--input", inDir, "--out", outDir, "--events", eventsPath, "--base-url", srv.URL + "/v1"}, flags...)
+			cmd := exec.CommandContext(t.Context(), py, args...) //nolint:gosec // G204: local example and loopback fixture
+			cmd.Env = resumeCmd.Env
+			out, err := cmd.CombinedOutput()
+			if valid && err != nil {
+				t.Fatalf("panel edit failed: %v\n%s", err, out)
+			}
+			if !valid && (err == nil || !strings.Contains(string(out), "panel_boxes") || !strings.Contains(string(out), filename)) {
+				t.Fatalf("expected a panel_boxes error naming the file, got %v\n%s", err, out)
+			}
+			if got := calls.Load() - before; got != wantCalls {
+				t.Fatalf("panel edit sent %d chat calls, want %d", got, wantCalls)
+			}
+		}
+		checkSplit := func(x int) {
+			t.Helper()
+			data, err := archive.ReadFile("chronicles.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(data, &report); err != nil {
+				t.Fatal(err)
+			}
+			e := report.Events[1]
+			if e.PanelSource != "curator" || len(e.PanelBoxes) != 2 ||
+				e.PanelBoxes[0] != [4]int{x, 0, 64, 64} || e.PanelBoxes[1] != [4]int{0, 0, x, 64} {
+				t.Fatalf("expected right panel first at x=%d, got %s %v", x, e.PanelSource, e.PanelBoxes)
+			}
+			crop, err := archive.ReadFile("panels/002_002_standalone/panel_01.jpg")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg, err := jpeg.DecodeConfig(bytes.NewReader(crop)); err != nil || cfg.Width != 64-x || cfg.Height != 64 {
+				t.Fatalf("wrong first crop, got %dx%d, err=%v", cfg.Width, cfg.Height, err)
+			}
+			data, err = archive.ReadFile("events.template.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var template map[string]struct {
+				Boxes [][4]int `json:"panel_boxes"`
+			}
+			if err := json.Unmarshal(data, &template); err != nil {
+				t.Fatal(err)
+			}
+			if b := template[filename].Boxes; len(b) != 2 || b[0] != e.PanelBoxes[0] || b[1] != e.PanelBoxes[1] {
+				t.Errorf("template lost the curator's boxes: %v", b)
+			}
+		}
+		const split = `[[20,0,64,64],[0,0,20,64]]`
+		const moved = `[[24,0,64,64],[0,0,24,64]]`
+		run(split, 3, true, "--resume")
+		checkSplit(20)
+		run(split, 0, true, "--resume")
+		run(moved, 0, false, "--render-only")
+		checkSplit(20)
+		run(moved, 3, true, "--resume")
+		checkSplit(24)
+		for _, invalid := range []string{"null", "[]", "[[0,0,1],[0,0,64,64]]", "[[0,0,65,5],[0,5,64,64]]", "[[true,0,32,64],[32,0,64,64]]", "[[0,0,0,64],[0,0,32,64]]", "[[0,0,32,64],[0,0,32,64]]"} {
+			run(invalid, 0, false, "--resume")
+		}
+		checkSplit(24)
+		// Both the detected collage and the curator split now need whole-image summaries.
+		run(moved, 2, true, "--resume", "--skip-panels")
+	})
 }

@@ -41,6 +41,10 @@ func (e *AgentError) Error() string {
 	return "box error: " + e.Msg
 }
 
+// msgSwitchedOff is the text of the 503 an agent gets when it connects while its box is switched
+// off.
+const msgSwitchedOff = "box switched off by the gateway steward"
+
 const (
 	helloTimeout   = 10 * time.Second
 	agentReadLimit = 4 << 20 // a 1 MB body in base64 plus framing fits with room to spare
@@ -438,6 +442,10 @@ func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "box disabled", http.StatusForbidden)
 		return
 	}
+	if box.SwitchedOff { // ct-agent takes 503 as a reason to try again, so it comes back after box-on (ADR 0036)
+		http.Error(w, msgSwitchedOff, http.StatusServiceUnavailable)
+		return
+	}
 	if !h.conns.enter() {
 		http.Error(w, "gateway shutting down", http.StatusServiceUnavailable)
 		return
@@ -525,32 +533,36 @@ func (h *Hub) pulse() pulse {
 
 // recheck is the heartbeat's read of the box's row: it closes the connection when the box has
 // been disabled, released (admin release-name, from another process) or given a new token by
-// re-enrollment.
+// re-enrollment, or when the gateway steward has switched it off (admin box-off).
 func (h *Hub) recheck(ctx context.Context, ac *agentConn) string {
-	if b, err := h.st.GetBox(ctx, ac.box); errors.Is(err, store.ErrNoRows) || err == nil && (b.Disabled || b.TokenHash != ac.tokenHash) {
+	b, err := h.st.GetBox(ctx, ac.box)
+	switch {
+	case errors.Is(err, store.ErrNoRows) || err == nil && (b.Disabled || b.TokenHash != ac.tokenHash):
 		return "the box was disabled, released or enrolled again"
+	case err == nil && b.SwitchedOff:
+		return "the gateway steward switched the box off"
 	}
 	return ""
 }
 
 // acquire takes one of box's slots, waiting up to QueueWait behind the requests already waiting.
 // An owner's request waits ahead of every consumer's; when the wait list is full it takes the
-// place of the consumer who arrived last.
-func (h *Hub) acquire(ctx context.Context, name string, owner, wait bool) error {
+// place of the consumer who arrived last. waited says the call joined the wait list.
+func (h *Hub) acquire(ctx context.Context, name string, owner, wait bool) (waited bool, err error) {
 	h.mu.Lock()
 	b := h.boxes[name]
 	if b == nil || b.conn == nil {
 		h.mu.Unlock()
-		return ErrOffline
+		return false, ErrOffline
 	}
 	if b.running < h.boxSlots(b) && len(b.waiting) == 0 {
 		b.running++
 		h.mu.Unlock()
-		return nil
+		return false, nil
 	}
 	if !wait {
 		h.mu.Unlock()
-		return ErrBusy
+		return false, ErrBusy
 	}
 	if len(b.waiting) >= h.MaxWaiting {
 		last := -1 // the consumer who arrived last
@@ -562,7 +574,7 @@ func (h *Hub) acquire(ctx context.Context, name string, owner, wait bool) error 
 		}
 		if last < 0 {
 			h.mu.Unlock()
-			return ErrBusy
+			return false, ErrBusy
 		}
 		v := b.waiting[last]
 		b.waiting = slices.Delete(b.waiting, last, last+1)
@@ -581,10 +593,9 @@ func (h *Hub) acquire(ctx context.Context, name string, owner, wait bool) error 
 	timeout := h.After(h.QueueWait) // registered before Queue can count this waiter
 	h.mu.Unlock()
 
-	var err error
 	select {
 	case <-w.ready:
-		return w.err
+		return true, w.err
 	case <-timeout:
 		err = ErrBusy
 	case <-ctx.Done():
@@ -595,20 +606,28 @@ func (h *Hub) acquire(ctx context.Context, name string, owner, wait bool) error 
 	case <-w.ready: // a slot or a refusal arrived as the wait ended
 		h.mu.Unlock()
 		if w.err != nil {
-			return w.err
+			return true, w.err
 		}
 		if ctx.Err() != nil {
 			h.release(name)
-			return ctx.Err()
+			return true, ctx.Err()
 		}
-		return nil
+		return true, nil
 	default:
 	}
 	if i := slices.Index(b.waiting, w); i >= 0 {
 		b.waiting = slices.Delete(b.waiting, i, i+1)
 	}
 	h.mu.Unlock()
-	return err
+	return true, err
+}
+
+// outOfService reads box's row again for a call that waited for a slot: the steward may have
+// switched the box off, disabled it or released its name while the call waited (ADR 0036). A
+// failed read lets the call go, as the heartbeat's recheck does.
+func (h *Hub) outOfService(ctx context.Context, box string) bool {
+	b, err := h.st.GetBox(ctx, box)
+	return errors.Is(err, store.ErrNoRows) || err == nil && (b.Disabled || b.SwitchedOff)
 }
 
 // release frees one of box's slots, handing it to the first waiter if there is one.
@@ -630,10 +649,11 @@ func (h *Hub) release(name string) {
 // consumers). stream says the call asked for a streamed answer: only then does FirstByte bound the
 // wait for the first body frame. A batch answer's first body frame is the whole answer, which a
 // large model can take minutes to write, so a batch call waits up to Total, as every call's slot
-// does. Errors: ErrOffline, ErrBusy, ErrWentOffline, ErrTimeout (a stream with no body within
-// FirstByte, even after a head, or any call past Total), *AgentError, or ctx's error. Nothing has
-// reached the consumer when Do fails, so the proxy can still answer with an error status. The
-// caller reads the body with Next and must Close the stream.
+// does. A call that waited for a slot gets ErrOffline when the box was switched off, disabled or
+// released during the wait. Errors: ErrOffline, ErrBusy, ErrWentOffline, ErrTimeout (a stream with
+// no body within FirstByte, even after a head, or any call past Total), *AgentError, or ctx's
+// error. Nothing has reached the consumer when Do fails, so the proxy can still answer with an
+// error status. The caller reads the body with Next and must Close the stream.
 func (h *Hub) Do(ctx context.Context, box string, owner, stream bool, req proto.Frame) (*Stream, error) {
 	return h.do(ctx, box, owner, stream, req, true)
 }
@@ -653,8 +673,13 @@ func (h *Hub) TryDo(ctx context.Context, box string, owner, stream bool, req pro
 }
 
 func (h *Hub) do(ctx context.Context, box string, owner, stream bool, req proto.Frame, wait bool) (*Stream, error) {
-	if err := h.acquire(ctx, box, owner, wait); err != nil {
+	waited, err := h.acquire(ctx, box, owner, wait)
+	if err != nil {
 		return nil, err
+	}
+	if waited && h.outOfService(ctx, box) { // the routes read the row before the wait began
+		h.release(box)
+		return nil, ErrOffline
 	}
 	h.mu.Lock()
 	ac := h.boxes[box].conn

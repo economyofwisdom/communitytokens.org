@@ -52,7 +52,7 @@ flowchart LR
   caddy -->|GET /internal/tls-ask before a box certificate| asklistener
   publistener -->|SHA-256 hashes, cards, counts| db
   asklistener -->|box row lookup| db
-  admincli -->|invites, disable, release| db
+  admincli -->|invites, disable, box off and on, release| db
   db -.->|copied before each deploy and rollback| backups
   agent -->|reads at start| agentcfg
   agent -->|plain HTTP, loopback dialer, no proxy, no redirects| engine
@@ -222,6 +222,7 @@ The gateway counts each `tools/call` to a directory tool once in `mcp_counts`: t
 | Largest message read from an agent | 4 MiB | `internal/gateway/hub.go:46`, `:446` |
 | Time for an agent's first `hello` | 10 s | `internal/gateway/hub.go:45`, `:453-458` |
 | Heartbeat | a ping every 15 s; the connection closes after 45 s of silence | `internal/gateway/hub.go:108-109`, `internal/gateway/wsconn.go:241-270`, `internal/gateway/hub.go:522-537` |
+| A box the steward switched off (`ct-gateway admin box-off NAME`) | from that moment the box host and the pool send it no new call and no call that was waiting for a slot, and such a call to its box host gets 503 "box offline" with a 503 ledger row; a call already running goes on until it ends or the connection closes. Its connection closes at the next heartbeat, within 15 s, and each reconnect gets 503 "box switched off by the gateway steward", which ct-agent tries again after 1, 2, 4 ... up to 30 s. The card stays, offline, and the ledger keeps its rows. `box-on NAME` lets the next try in (ADR 0036) | `internal/gateway/admin.go`; `internal/gateway/hub.go`; `internal/gateway/proxy.go`; `internal/gateway/unified.go` |
 | Each frame written to an agent | 10 s | `internal/gateway/hub.go:110` |
 | Cards from one connection | the first `hello` always sets the card; a later one replaces it at most once every 10 s | `internal/gateway/hub.go:62`, `:110`, `:287-317`, `:513-516` |
 | Hardware figures on a card | memory 0 to 16,384 GB and GPU cores 0 to 1,024; a figure outside that is stored as 0, and the pages show it blank | `internal/gateway/api.go:666-688`; `internal/gateway/hub.go:292-297` |
@@ -324,7 +325,7 @@ Each row states what the code does today, with its location.
 | 3 | Backups are taken before each deploy and each rollback. We haven't found a scheduled backup or a restore step in `deploy/`. | `deploy/remote.sh:378-389`, `:514`, `:551` |
 | 4 | Per-key rate counters live in gateway memory, so a gateway restart clears them. | `internal/gateway/proxy.go:74`, `internal/gateway/ratewindow.go:11-16`, `internal/gateway/proxy.go:226-235`, `internal/gateway/ratewindow.go:22-44` |
 | 5 | A chat call counts toward its key's limits before the box checks, so a call later refused for an unknown, disabled or offline box, or for a bad body, still counts. | `internal/gateway/proxy.go:272-348` |
-| 6 | Refused calls leave no ledger row: an invalid key, the rate limit, a disabled box, an unreadable body, a failed read of the answer cap and shaping errors. A call to an offline box writes a 503 row. | `internal/gateway/proxy.go:251-349`, `:314-320` |
+| 6 | Refused calls leave no ledger row: an invalid key, the rate limit, a disabled box, an unreadable body, a failed read of the answer cap and shaping errors. A call to an offline box, or to a box switched off, writes a 503 row. | `internal/gateway/proxy.go:251-349`, `:314-320` |
 | 7 | The ledger records a call's final outcome, which can differ from the status line the consumer already received: a 200 head followed by a lost box records 503. | `internal/gateway/proxy.go:586-600` |
 | 8 | Token counts and card figures come from the producer's computer: the gateway reads the usage report in the answer and stores the card the agent sends. It stores no token count outside 0 to 10,000,000 and holds a card's memory and GPU core figures to 16,384 GB and 1,024 cores. | `internal/gateway/proxy.go:771-894`; `internal/gateway/api.go:666-688`; `internal/gateway/hub.go:287-317` |
 | 9 | The answer text comes from the producer's computer too. The gateway checks its status and `Content-Type`, then passes the body through. | `internal/gateway/proxy.go:527-585` |

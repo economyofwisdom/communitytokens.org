@@ -33,7 +33,7 @@ CREATE TABLE IF NOT EXISTS boxes (
   machine_id TEXT NOT NULL DEFAULT '', card_json TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL, disabled INTEGER NOT NULL DEFAULT 0,
   enrollment TEXT NOT NULL DEFAULT '', location TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '',
-  referred_by TEXT NOT NULL DEFAULT '');
+  referred_by TEXT NOT NULL DEFAULT '', switched_off INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS connections (
   box TEXT NOT NULL, connected_at INTEGER NOT NULL, disconnected_at INTEGER);
 CREATE TABLE IF NOT EXISTS keys (
@@ -136,6 +136,7 @@ var addedColumns = [][3]string{
 	{"enrollments", "referred_by", "TEXT NOT NULL DEFAULT ''"},     // box name of the producer who referred this enrollment; "" when none
 	{"boxes", "referred_by", "TEXT NOT NULL DEFAULT ''"},           // box name of the producer who referred this box; "" when none
 	{"showcases", "nodes_json", "TEXT NOT NULL DEFAULT ''"},        // JSON array of participating {box, model, role} nodes; "" for legacy rows
+	{"boxes", "switched_off", "INTEGER NOT NULL DEFAULT 0"},        // 1 while the steward has the box switched off (box-off); box-on sets 0
 }
 
 // Open opens (creating if needed) the database at path and runs migrations.
@@ -245,11 +246,13 @@ func (s *Store) Close() error { return s.db.Close() }
 
 // Box is one enrolled computer. Location is the place its producer declared at enrollment, "" when none.
 // ReferredBy is the box whose invite link referred this box at its initial enrollment, "" when none.
+// SwitchedOff is true while the gateway steward has the box switched off (admin box-off).
 type Box struct {
 	Name, DisplayName, Description, OwnerKeyID, TokenHash, MachineID, CardJSON string
 	CreatedAt                                                                  time.Time
 	Disabled                                                                   bool
 	Location, Title, ReferredBy                                                string
+	SwitchedOff                                                                bool
 }
 
 // Key is a consumer key. Label is the first 6 characters after ctk_, shown in the public ledger;
@@ -284,18 +287,18 @@ type Usage struct {
 
 func (s *Store) InsertBox(ctx context.Context, b Box) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO boxes(name,display_name,description,owner_key_id,token_hash,machine_id,card_json,created_at,disabled,
-location,referred_by) VALUES(?,?,?,?,?,?,?,?,?,?,?)`, b.Name, b.DisplayName, b.Description, b.OwnerKeyID, b.TokenHash, b.MachineID,
-		b.CardJSON, b.CreatedAt.Unix(), b.Disabled, b.Location, b.ReferredBy)
+location,referred_by,switched_off) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, b.Name, b.DisplayName, b.Description, b.OwnerKeyID, b.TokenHash, b.MachineID,
+		b.CardJSON, b.CreatedAt.Unix(), b.Disabled, b.Location, b.ReferredBy, b.SwitchedOff)
 	return err
 }
 
-const boxCols = `name,display_name,description,owner_key_id,token_hash,machine_id,card_json,created_at,disabled,location,title,referred_by`
+const boxCols = `name,display_name,description,owner_key_id,token_hash,machine_id,card_json,created_at,disabled,location,title,referred_by,switched_off`
 
 func scanBox(row interface{ Scan(...any) error }) (Box, error) {
 	var b Box
 	var created int64
 	err := row.Scan(&b.Name, &b.DisplayName, &b.Description, &b.OwnerKeyID, &b.TokenHash, &b.MachineID, &b.CardJSON,
-		&created, &b.Disabled, &b.Location, &b.Title, &b.ReferredBy)
+		&created, &b.Disabled, &b.Location, &b.Title, &b.ReferredBy, &b.SwitchedOff)
 	b.CreatedAt = time.Unix(created, 0).UTC()
 	return b, err
 }
@@ -914,6 +917,12 @@ func (s *Store) DisableBox(ctx context.Context, name string) error {
 		return sql.ErrNoRows
 	}
 	return err
+}
+
+// SetBoxSwitchedOff records whether the gateway steward has the box switched off. Its row, card
+// and ledger rows stay either way. sql.ErrNoRows if unknown.
+func (s *Store) SetBoxSwitchedOff(ctx context.Context, name string, off bool) error {
+	return noRows(s.db.ExecContext(ctx, `UPDATE boxes SET switched_off=? WHERE name=?`, off, name))
 }
 
 // SetBoxTitle sets the player class the leaderboard shows for a box in place of its badge's; ""

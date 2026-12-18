@@ -311,7 +311,9 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Record a ledger row for relayed calls, skipping intermediate async video status polls
 	// (GET /v1/videos/{id}) while recording both creation (POST /v1/videos) and delivery (/content).
 	recordLedger := relayed && (!isVideoGet || videoContent)
-	if !p.hub.Online(box) { // before shaping: an offline box's models may be unknown
+	// Before shaping: an offline box's models may be unknown. A box switched off is offline here
+	// from box-off on, before the heartbeat drops its agent.
+	if b.SwitchedOff || !p.hub.Online(box) {
 		writeError(w, http.StatusServiceUnavailable, ErrOffline.Error())
 		if recordLedger {
 			p.ledger(sctx, box, key.ID, "", start, http.StatusServiceUnavailable, nil)

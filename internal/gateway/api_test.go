@@ -418,7 +418,11 @@ type cardJSON struct {
 }
 
 func TestCardsHideTestBoxes(t *testing.T) {
-	e := newGatewayEnv(t, nil)
+	// The clock reads second 26 with a fraction that starts with 1, so last_seen holds "26.1": the
+	// leak checks below must look for the OS version and still pass on a timestamp like it.
+	fc := newFakeClock()
+	fc.set(time.Date(2026, 12, 18, 21, 42, 26, 148057000, time.UTC))
+	e := newGatewayEnv(t, fc)
 	card := testCard("sevs-mbp")
 	sev := e.enroll("sevslaptop", card, "Sev's laptop")
 	e.enroll("test-e2e", testCard("ci-runner"), "")
@@ -462,11 +466,19 @@ func TestCardsHideTestBoxes(t *testing.T) {
 	// The public card leaves out the hostname (a machine id input), exact OS/engine/agent
 	// versions, the engine URL and secrets.
 	for _, leak := range []string{"sevs-mbp", "hostname", "127.0.0.1", "think_off", "machine", "owner",
-		"macOS 26.1", "26.1", "0.40.21", "agent_version", "0.1.0",
+		"macOS 26.1", "0.40.21", "agent_version", "0.1.0",
 		sev.token, sev.ownerKey, hashSecret(sev.token)} {
 		if bytes.Contains(r.body, []byte(leak)) {
 			t.Errorf("cards carry %q: %s", leak, r.body)
 		}
+	}
+	// The OS patch version as a number of its own; a timestamp's seconds ("...:26.148057Z") are no leak.
+	osPatch := regexp.MustCompile(`(^|[^0-9:])26\.1($|[^0-9])`)
+	if !osPatch.MatchString(`"os":"26.1"`) || osPatch.MatchString(`"last_seen":"2026-12-18T21:42:26.148057Z"`) {
+		t.Fatal("the OS version check matches a timestamp or misses a version")
+	}
+	if loc := osPatch.FindIndex(r.body); loc != nil {
+		t.Errorf("cards carry the OS version 26.1 at byte %d: %s", loc[0], r.body)
 	}
 
 	r = e.do("GET", "/api/boxes?include_test=1", nil).want(t, 200)

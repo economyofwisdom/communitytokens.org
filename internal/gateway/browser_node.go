@@ -642,6 +642,16 @@ func (g *Gateway) proxyBrowserNodeChat(w http.ResponseWriter, r *http.Request) {
 		internalError(w, "browser node caller auth", err)
 		return
 	}
+	// A call to a tab spends the caller's per-key rate limit, the same count a box call spends.
+	ok, err = g.proxy.allow(sctx, callerKey.ID, g.now())
+	if err != nil {
+		internalError(w, "browser node rate limit", err)
+		return
+	}
+	if !ok {
+		writeError(w, http.StatusTooManyRequests, "rate limit")
+		return
+	}
 
 	id := strings.TrimSpace(r.PathValue("id"))
 	g.browserNodes.mu.Lock()

@@ -308,6 +308,7 @@ Every frame is one WebSocket text message holding a JSON object. Keys other than
 | Type (`t`) | Direction | Fields | When it is sent | Code |
 |---|---|---|---|---|
 | `hello` | agent to gateway | `card` | first frame on every connection, within 10 s of the upgrade | `internal/agent/agent.go:1347`, `internal/gateway/hub.go:453-458` |
+| `hello` (later) | agent to gateway | `card` | after a rescan (a `--rescan-every` tick, every 30 s by default), when it changed the shared models; the hub replaces the card at most once every 10 s, so new calls route on the new models and calls in flight finish | `internal/agent/agent.go` (`serve`), `internal/gateway/hub.go` (`read`, `setCard`) |
 | `welcome` | gateway to agent | `h.box` | after the hello is accepted and the card saved | `internal/gateway/hub.go:461` |
 | `req` | gateway to agent | `id`, `m`, `p`, `h` (`Content-Type: application/json`), `b` | once per relayed chat call, after a slot is taken | `internal/gateway/proxy.go:404-405`, `internal/gateway/hub.go:684-685` |
 | `head` | agent to gateway | `id`, `s`, `h` (`Content-Type`) | when the engine answers, once per request | `internal/agent/agent.go:1802-1806`, `internal/agent/ollama_native.go:660` |

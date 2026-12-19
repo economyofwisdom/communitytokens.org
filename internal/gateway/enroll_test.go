@@ -436,9 +436,6 @@ func TestEnrollStates(t *testing.T) {
 	e.token(st.Code, "anything").wantError(t, 403, "redeem secret") // nothing redeemed yet
 	e.confirm(st.Code, st.BrowserSecret).wantError(t, 409, "waiting")
 	e.redeem(st.Code, nil).wantError(t, 400, "card")
-	noModels := card
-	noModels.Models = nil
-	e.redeem(st.Code, &noModels).wantError(t, 400, "model")
 	noHost := card
 	noHost.Hostname = ""
 	e.redeem(st.Code, &noHost).wantError(t, 400, "hostname")
@@ -956,6 +953,26 @@ func TestTokenBoundToEnrollment(t *testing.T) {
 			t.Fatalf("other box's enrollment %q", s.State)
 		}
 	})
+}
+
+// TestEnrollWithoutModels: a card that lists no model redeems and confirms. The box enrolls with
+// no models served yet, and its agent shares them once the engine loads them (ADR 0024).
+func TestEnrollWithoutModels(t *testing.T) {
+	e := newGatewayEnv(t, nil)
+	card := testCard("sevs-mbp")
+	card.Models = nil
+	var st startJSON
+	e.start(e.invite(), "sevslaptop", "").want(t, 200).decode(t, &st)
+	var rd struct {
+		RedeemSecret string `json:"redeem_secret"`
+	}
+	e.redeem(st.Code, &card).want(t, 200).decode(t, &rd)
+	e.confirm(st.Code, st.BrowserSecret).want(t, 200)
+	var tok tokenJSON
+	e.token(st.Code, rd.RedeemSecret).want(t, 200).decode(t, &tok)
+	if tok.Box != "sevslaptop" || tok.Token == "" {
+		t.Fatalf("token %+v", tok)
+	}
 }
 
 // TestReenrollWithOwnerKeyAlone: an existing, enabled box can re-enroll with its valid owner key

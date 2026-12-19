@@ -152,8 +152,6 @@ func cardRule(c *proto.Card) string {
 		return "card is required"
 	case strings.TrimSpace(c.Hostname) == "":
 		return "card needs the computer's hostname"
-	case len(c.Models) == 0:
-		return "card must list at least one shared model"
 	}
 	return ""
 }

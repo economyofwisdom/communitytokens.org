@@ -136,7 +136,7 @@ func TestKeepAliveFlag(t *testing.T) {
 	var out bytes.Buffer
 	help := func() string { return strings.Join(strings.Fields(out.String()), " ") }
 	if code := run(context.Background(), []string{"run", "--help"}, &out, io.Discard); code != 0 ||
-		!strings.Contains(out.String(), "Usage: ct-agent run [--keep-alive DURATION] [--token-stdin | --token-fd N] [--engine-key-fd N] [--config PATH]") ||
+		!strings.Contains(out.String(), "Usage: ct-agent run [--keep-alive DURATION] [--rescan-every DURATION] [--token-stdin | --token-fd N] [--engine-key-fd N] [--config PATH]") ||
 		!strings.Contains(out.String(), "-keep-alive duration") || !strings.Contains(out.String(), "(default 30m0s)") ||
 		!strings.Contains(help(), "how long Ollama keeps a shared model loaded after each call") ||
 		!strings.Contains(help(), "after a call through Ollama's OpenAI-compatible API, ct-agent sends it in a short call of its own") ||
@@ -147,6 +147,45 @@ func TestKeepAliveFlag(t *testing.T) {
 	if code := run(context.Background(), []string{"help"}, &out, io.Discard); code != 0 ||
 		!strings.Contains(help(), "Ollama keeps each shared model loaded DURATION after each call") {
 		t.Errorf("help: exit %d\n%s", code, out.String())
+	}
+}
+
+// TestRescanEveryFlag: run takes --rescan-every as a Go duration, polls every 30 s without it, and
+// polls nothing with 0. A value that is no duration, or less than 0, stops run before it starts,
+// with the reason and usage.
+func TestRescanEveryFlag(t *testing.T) {
+	var got []time.Duration
+	runAgent = func(_ context.Context, env agent.Env) error {
+		got = append(got, env.RescanEvery)
+		return nil
+	}
+	t.Cleanup(func() { runAgent = agent.Run })
+	config := filepath.Join(t.TempDir(), "config.json")
+	for _, tc := range []struct {
+		args   []string
+		code   int
+		want   time.Duration
+		errOut string
+	}{
+		{[]string{"run", "--config", config}, 0, 30 * time.Second, ""},
+		{[]string{"run", "--rescan-every", "5m", "--config", config}, 0, 5 * time.Minute, ""},
+		{[]string{"run", "--rescan-every=1ms", "--config", config}, 0, time.Millisecond, ""},
+		{[]string{"run", "--rescan-every", "0", "--config", config}, 0, 0, ""},
+		{[]string{"run", "--rescan-every", "-1m", "--config", config}, 2, 0, "--rescan-every must be 0 or more, such as 30s or 5m; 0 turns it off"},
+		{[]string{"run", "--rescan-every", "often", "--config", config}, 2, 0, `invalid value "often" for flag -rescan-every`},
+		{[]string{"configure", "--rescan-every", "30s"}, 2, 0, "flag provided but not defined: -rescan-every"},
+	} {
+		got = nil
+		var out, errOut bytes.Buffer
+		code := run(context.Background(), tc.args, &out, &errOut)
+		ran := code == 0
+		if code != tc.code || !strings.Contains(errOut.String(), tc.errOut) || (ran && !reflect.DeepEqual(got, []time.Duration{tc.want})) ||
+			(!ran && got != nil) {
+			t.Errorf("%q: exit %d, agent got %v\nstderr %q", tc.args, code, got, errOut.String())
+		}
+		if tc.code == 2 && tc.args[0] == "run" && !strings.Contains(errOut.String(), "Usage: ct-agent run") {
+			t.Errorf("%q: no usage line in %q", tc.args, errOut.String())
+		}
 	}
 }
 

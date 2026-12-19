@@ -313,6 +313,7 @@ One frame per WebSocket text message, as JSON; every key except `t` is left out 
 | Type | Direction | Carries | Agent code |
 |---|---|---|---|
 | `hello` | agent to gateway | `card`: hostname, hardware, engine, shared models, agent version | `internal/agent/agent.go:1169`, `:1347` |
+| `hello` (later) | agent to gateway | `card` with the shared models a rescan found; sent after a rescan (a `--rescan-every` tick, every 30 s by default) when the set changed, at least 10 s after the last card | `internal/agent/agent.go` (`serve`, `rescan`) |
 | `welcome` | gateway to agent | `h: {"box": <name>}`; the agent reads only `t` | `internal/agent/agent.go:1350-1358` |
 | `req` | gateway to agent | `id`, `m` (method), `p` (path), `h`, `b` (body, base64 in JSON); the gateway sends `m` `POST`, `p` `/v1/chat/completions` and `h: {"Content-Type": "application/json"}` | `internal/agent/agent.go:1437-1453`; `internal/gateway/proxy.go:404-405` |
 | `head` | agent to gateway | `id`, `s` (status), `h: {"Content-Type": ...}` | `internal/agent/agent.go:1802-1806`; `internal/agent/ollama_native.go:595`, `:660` |
@@ -332,8 +333,8 @@ The card holds no secret (`internal/proto/frame.go:98-147`). Frame types the age
 | Command | Positional arguments | Flags | What it does | Network calls | Code |
 |---|---|---|---|---|---|
 | `enroll CODE` | exactly 1 | `--config`, `--server`, `--engine`, `--model`, `--no-save-token`, `--token-stdin`, `--token-fd`, `--engine-key-fd` | Enrolls this computer with the code from the page; [5-dynamic-enrollment.md](5-dynamic-enrollment.md) has the steps | `POST /api/enroll/redeem`, `GET /api/enroll/token` every 2 s; the engine on loopback | `cmd/ct-agent/main.go:65-66`, `:248-252`; `internal/agent/agent.go:713-850` |
-| `configure` | none | `--config`, `--engine`, `--model`, `--engine-key-fd` | Updates the saved `engine_base_url` and `models` in `config.json` while keeping `server`, `box` and `token` unchanged, requiring no new enrollment code; the next `ct-agent run` publishes the refreshed card in its opening `hello` | the engine on loopback | `cmd/ct-agent/main.go:67`, `:253-257`; `internal/agent/agent.go:855-923` |
-| `run` | none | `--config`, `--keep-alive`, `--token-stdin`, `--token-fd`, `--engine-key-fd` | Serves the box until Ctrl-C | WebSocket `/agent/connect`; the engine on loopback | `cmd/ct-agent/main.go:68`, `:153`, `:258-259`; `internal/agent/agent.go:1063-1114` |
+| `configure` | none | `--config`, `--engine`, `--model`, `--engine-key-fd` | Updates the saved `engine_base_url`, `models` and `share_all` in `config.json` while keeping `server`, `box` and `token` unchanged, requiring no new enrollment code; the next `ct-agent run` publishes the refreshed card in its opening `hello` | the engine on loopback | `cmd/ct-agent/main.go:67`, `:253-257`; `internal/agent/agent.go:881-961` |
+| `run` | none | `--config`, `--keep-alive`, `--rescan-every`, `--token-stdin`, `--token-fd`, `--engine-key-fd` | Serves the box until Ctrl-C | WebSocket `/agent/connect`; the engine on loopback | `cmd/ct-agent/main.go:68`, `:153`, `:258-259`; `internal/agent/agent.go:1063-1114` |
 | `status` | none | `--config` | Prints the box, server, API address, shared models, engine and the box's status on the gateway | `GET /api/boxes/<box>`; the engine on loopback | `cmd/ct-agent/main.go:69`, `:153`, `:260-265`; `internal/agent/agent.go:968-1037` |
 | `version`, `--version` | | | Prints `ct-agent <Version> (<Revision>)` | none | `cmd/ct-agent/main.go:91-93` |
 | `help`, `-h`, `-help`, `--help` | | | Prints the usage text to standard output | none | `cmd/ct-agent/main.go:88-90` |
@@ -494,3 +495,19 @@ The code decides in each case.
 - `internal/gateway/api.go`
 - `internal/gateway/hub.go`
 - `internal/gateway/proxy.go`
+
+## Rescan on an interval
+
+`ct-agent run` reads the engine's models when it starts. Most engines (vLLM, llama-server, Ollama run on its own) tell no one when their served models change, so `run` reads them again every `--rescan-every DURATION`, 30 s when the flag is left out, on every platform ([ADR 0030](../adr/0030-run-polls-the-engine-models-and-sends-them-in-a-later-hello.md)). Each tick reads the engine's `/v1/models` once and shares the configured models it lists now (`rescan` and `serve` in `internal/agent/agent.go`; `defaultRescanEvery` in `cmd/ct-agent/main.go`).
+
+- A configured model the engine no longer lists is withdrawn. The agent refuses its calls with 400 `model not shared: <name>`, and calls already running finish.
+- A configured model the engine lists again returns, with the details engine detection reads.
+- A model the configuration does not name stays unshared.
+- When the set changed, the agent sends the new card in a later `hello`. The gateway takes such a hello at most once every 10 s (`Hub.CardEvery`), so the agent waits out the rest of those 10 s after the last card first.
+- With no shared model left, the box stays online with no models and the log says so; the next rescan can bring them back.
+- `run` starts the same way when the engine has none of the configured models at start: it logs `<engine> at <address> has none of the shared models (<names>)`, goes online with no models, and the next rescan after a model loads shares it.
+- `enroll` and `configure` save the box when the engine answers but serves no model yet. They print `<engine> serves no model yet, so the box is saved with no models served` with what happens next. `enroll` sends a card with no models; the configured models are the names `--model` gives, unchecked, or none. `configure` without `--model` keeps the configured models. `run` with no configured models goes online with none and says to name them with `configure --model`. An engine that does not answer at all still stops both commands.
+- When the engine does not answer, the shared set stays as it was; the log says why once, and once more when the engine answers again.
+- A rescan that finds the same shared set sends no card and logs nothing.
+- `--model all` on `enroll` or `configure` saves `"share_all": true` in `config.json`: `run` shares every model the engine lists, at start and on each rescan, and withdraws those it stops listing, even when the engine served none at enrolment. `models` still holds what the engine served then, which an agent that predates `share_all` shares instead. Every other pick saves no such choice and clears one: names given with `--model`, an answer at the "Share which model?" prompt, and model 1 taken with no terminal to ask. A `configure` that makes no pick keeps it: one with no `--model` while the engine serves no model.
+- `--rescan-every` takes any Go duration of 0 or more, and 0 turns polling off; it refuses a negative value or a non-duration with the reason. It has no floor of its own: however often it ticks, the agent sends at most one card every 10 s. It is a `run` flag only, as `--keep-alive` and `--slots` are; `configure` does not save it.

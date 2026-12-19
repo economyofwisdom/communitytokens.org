@@ -865,12 +865,12 @@ ct-exec version
 **Interfaces:**
 - Consumes: everything above, in process: the gateway as `test/integration` builds it today, `gateway.NewNodeHub`, `execnode.Run`, the test plugin built with `go build`, and the SDK's client.
 
-- [ ] **Step 1: Write `TestToolsEndToEnd`.** It starts a gateway with a receipt key, adds and vouches a node through `gateway.Admin`, approves two manifests for the test plugin (`test_echo` with no hosts; `test_fetch` with host `api.test.example`, bound to the node), enrols a node directory with both plugins enabled and runs `execnode.Run`. Then, through `mcp.NewClient`:
+- [ ] **Step 1: Write `TestToolsEndToEnd`.** It starts a gateway with a receipt key, adds and vouches a node through `gateway.Admin`, approves three manifests for the test plugin (`test_echo` with no hosts; `test_fetch` with host `api.test.example`, bound to the node; `test_spin` with no hosts and a 500 ms timeout, the only short one), enrols a node directory with every plugin enabled and runs `execnode.Run`. Then, through `mcp.NewClient`:
   - A keyless client lists seven tools, and its call to `test_echo` is an unknown-tool error.
-  - An unvouched key lists nine tools, and its call returns `toolRefused`.
+  - An unvouched key lists ten tools, and its call returns `toolRefused`.
   - After `vouch key`, the call returns the echoed text; `tool_calls` holds one `ok` row with the node, the tool and the key id; the node's `receipts.jsonl` line verifies under `GET /api/gateway-key`.
   - `test_fetch` asked for `https://other.test.example/` returns the plugin's text holding `not_allowed`.
-  - `spin` under the manifest's 500 ms timeout returns `toolUnavailable` and a `timeout` row.
+  - `spin` on `test_spin`, under its manifest's 500 ms timeout, returns `toolUnavailable` and a `timeout` row. The other two manifests carry the 30000 ms limit, so a call that must answer never races the short one.
   - After `pause-tools on` the next call returns `toolRefused`; after `off` it passes; after `test_echo` leaves the node's `enabled` list, the next call returns `toolUnavailable`.
   - A dump of every table, the gateway's log and the node's output holds neither the argument marker nor the result marker.
 - [ ] **Step 2: Run** `go test ./test/integration -run TestToolsEndToEnd -race -count=1`. Expected: PASS, since stages 1 to 4 and Tasks 5.1 to 5.3 built every part. A failure here is a defect in an earlier task: fix it there, with a test at that level first.

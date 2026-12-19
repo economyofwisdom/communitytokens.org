@@ -1,0 +1,75 @@
+{
+  "meetings": {
+    "18874": "https://council.vancouver.ca/20260203/documents/phea20260203min.pdf",
+    "18821": "https://council.vancouver.ca/20260506/documents/pspc20260506min.pdf",
+    "18828": "https://council.vancouver.ca/20260520/documents/cfsc20260520min.pdf",
+    "18922": "https://council.vancouver.ca/20260723/documents/phea20260723min.pdf",
+    "18824": "https://council.vancouver.ca/20261202/documents/pspc20261202min.pdf"
+  },
+  "items": {
+    "18874-11381": {
+      "resolution": "decided",
+      "deciding_vote": "11383",
+      "outcome_text": "Two amendments lost and the motion carried as vote 11383.",
+      "page_url": "https://council.vancouver.ca/20260203/documents/phea20260203min.pdf#page=21",
+      "votes": {
+        "11381": {"role": "amendment", "what": "an amendment to the motion"},
+        "11382": {"role": "amendment", "what": "an amendment to the motion"},
+        "11383": {"role": "main motion", "what": "the motion on the rezoning"}
+      }
+    },
+    "18821-11600": {
+      "resolution": "decided",
+      "deciding_vote": "11601",
+      "outcome_text": "Amendment 11600 lost, amendment 11614 carried, and the amended motion carried as vote 11601.",
+      "page_url": "https://council.vancouver.ca/20260506/documents/pspc20260506min.pdf#page=28",
+      "votes": {
+        "11600": {"role": "amendment", "what": "an amendment to the motion"},
+        "11614": {"role": "amendment", "what": "an amendment to the motion"},
+        "11601": {"role": "main motion", "what": "the motion as amended"}
+      }
+    },
+    "18821-11602": {
+      "resolution": "decided",
+      "deciding_vote": "11604",
+      "outcome_text": "Amendments 11602 and 11603 lost and the pilot directions carried as vote 11604.",
+      "page_url": "https://council.vancouver.ca/20260506/documents/pspc20260506min.pdf#page=33",
+      "votes": {
+        "11602": {"role": "amendment", "what": "an amendment to the motion"},
+        "11603": {"role": "amendment", "what": "an amendment to the motion"},
+        "11604": {"role": "main motion", "what": "the pilot directions"}
+      }
+    },
+    "18828-11644": {
+      "resolution": "decided",
+      "deciding_vote": "11647",
+      "outcome_text": "Amendments 11644 and 11646 lost and amendment 11647 carried; the amended motion carried separately as vote 11648.",
+      "page_url": "https://council.vancouver.ca/20260520/documents/cfsc20260520min.pdf#page=9",
+      "votes": {
+        "11644": {"role": "amendment", "what": "an amendment to the motion"},
+        "11646": {"role": "amendment", "what": "an amendment to the motion"},
+        "11647": {"role": "amendment", "what": "the amendment council adopted"}
+      }
+    },
+    "18922-11878": {
+      "resolution": "decided",
+      "deciding_vote": "11879",
+      "outcome_text": "The referral lost and the motion carried as vote 11879.",
+      "page_url": "https://council.vancouver.ca/20260723/documents/phea20260723min.pdf#page=11",
+      "votes": {
+        "11878": {"role": "referral", "what": "a motion to refer the item"},
+        "11879": {"role": "main motion", "what": "the motion on the plan amendment"}
+      }
+    },
+    "18824-12049": {
+      "resolution": "referred",
+      "deciding_vote": "12050",
+      "outcome_text": "Council referred the motion for analysis and options; an increase to the tax is undecided.",
+      "page_url": "https://council.vancouver.ca/20261202/documents/pspc20261202min.pdf#page=18",
+      "votes": {
+        "12049": {"role": "amendment", "what": "an amendment to the motion"},
+        "12050": {"role": "referral", "what": "a referral for analysis and options"}
+      }
+    }
+  }
+}

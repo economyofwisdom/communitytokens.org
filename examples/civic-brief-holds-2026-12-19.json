@@ -1,0 +1,318 @@
+[
+ {
+  "item": "18905-11668",
+  "what": "summary",
+  "reason": "summaries V1: says the council reviewed and refined the policies; the motion directed staff to review them"
+ },
+ {
+  "item": "18783-11286",
+  "what": "summary",
+  "reason": "summaries V1: says the amendment renumbers the address; it permits more density and height"
+ },
+ {
+  "item": "18822-11715",
+  "what": "summary",
+  "reason": "summaries V1: names a referral; this vote decided the rezoning after its hearing"
+ },
+ {
+  "item": "18792-11761",
+  "what": "summary",
+  "reason": "summaries V2, data V2: says council proposed the referral; council voted it down 4-7"
+ },
+ {
+  "item": "18804-11436",
+  "what": "summary",
+  "reason": "summaries V3: calls the item a proposal to hold a public hearing; the meeting was the hearing"
+ },
+ {
+  "item": "18921-11920",
+  "what": "summary",
+  "reason": "summaries V3: calls the item a proposal for a public hearing; the meeting was the hearing"
+ },
+ {
+  "item": "18916-11852",
+  "what": "summary",
+  "reason": "summaries N1, N4: leaves out clause E of the final vote, and adds what the fees do"
+ },
+ {
+  "item": "18828-11653",
+  "what": "summary",
+  "reason": "summaries N1: reads the vote on clause B as the whole motion"
+ },
+ {
+  "item": "18829-11792",
+  "what": "summary",
+  "reason": "summaries N1: describes the amendment as the main motion's aim"
+ },
+ {
+  "item": "18829-11805",
+  "what": "summary",
+  "reason": "summaries N1: describes the amendment as the main motion's aim"
+ },
+ {
+  "item": "18788-11512",
+  "what": "summary",
+  "reason": "summaries N1: describes the amendment as the main motion's aim"
+ },
+ {
+  "item": "18828-11651",
+  "what": "summary",
+  "reason": "summaries N1, N3, data V3: calls the vote on the motion as amended an amendment, and names the committee as proposer"
+ },
+ {
+  "item": "18912-11843",
+  "what": "summary",
+  "reason": "summaries N1, N3, data V3: reads the final motion as amended as a motion to amend, and names the council as proposer"
+ },
+ {
+  "item": "18819-11415",
+  "what": "summary",
+  "reason": "summaries N1: says Motion1 proposes a challenge of the Chair's ruling"
+ },
+ {
+  "item": "18828-11661",
+  "what": "summary",
+  "reason": "summaries N1: reads the referral as the motion's aim"
+ },
+ {
+  "item": "18921-11919",
+  "what": "summary",
+  "reason": "summaries N1: reads a change to the conditions for enactment as enacting a by-law"
+ },
+ {
+  "item": "18904-11874",
+  "what": "summary",
+  "reason": "summaries N2: reads the street number 6333 as an amendment number"
+ },
+ {
+  "item": "18922-11880",
+  "what": "summary",
+  "reason": "summaries N2, N3, data V3: reads ODP and CD-1 as areas, and names the council as proposer"
+ },
+ {
+  "item": "18791-11688",
+  "what": "summary",
+  "reason": "summaries N2: reads the agenda number R22 as a kind of rezoning"
+ },
+ {
+  "item": "18783-11287",
+  "what": "summary",
+  "reason": "summaries N2: reads the agenda number RR2 as a rezoning proposal"
+ },
+ {
+  "item": "18783-11298",
+  "what": "summary",
+  "reason": "summaries N2: calls a CD-1 text amendment an amendment to the development application"
+ },
+ {
+  "item": "18885-11424",
+  "what": "summary",
+  "reason": "summaries N2: calls a CD-1 text amendment an amendment to the development plan"
+ },
+ {
+  "item": "18818-11311",
+  "what": "summary",
+  "reason": "summaries N2: names a policy on improving public safety the heading lacks"
+ },
+ {
+  "item": "18877-11554",
+  "what": "summary",
+  "reason": "summaries N2: calls a BC board position the City's position"
+ },
+ {
+  "item": "18808-11589",
+  "what": "summary",
+  "reason": "summaries N2: says the item fast-tracks a new commercial district"
+ },
+ {
+  "item": "18791-11681",
+  "what": "summary",
+  "reason": "summaries N2: calls the grants a motion to discuss them"
+ },
+ {
+  "item": "18822-11706",
+  "what": "summary",
+  "reason": "summaries N2: says the Licence By-law was designed to give effect to cooling rights"
+ },
+ {
+  "item": "18923-11926",
+  "what": "summary",
+  "reason": "summaries N3, data V3: names the council as proposer of a staff or applicant item"
+ },
+ {
+  "item": "18793-11903",
+  "what": "summary",
+  "reason": "summaries N3, data V3: names the council as proposer of a staff or applicant item"
+ },
+ {
+  "item": "18789-11568",
+  "what": "summary",
+  "reason": "summaries N3, data V3: names the council as proposer of a staff or applicant item"
+ },
+ {
+  "item": "18873-11403",
+  "what": "summary",
+  "reason": "summaries N3, data V3: names the council as proposer of a staff or applicant item"
+ },
+ {
+  "item": "18784-11325",
+  "what": "summary",
+  "reason": "summaries N3, data V3: names the council as proposer of a staff or applicant item"
+ },
+ {
+  "item": "18783-11291",
+  "what": "summary",
+  "reason": "summaries N3, data V3: names the council as proposer of a staff or applicant item"
+ },
+ {
+  "item": "18824-12039",
+  "what": "summary",
+  "reason": "summaries N4: adds recommended grant allocations"
+ },
+ {
+  "item": "18829-11776",
+  "what": "summary",
+  "reason": "summaries N4: adds what the borrowing funds"
+ },
+ {
+  "item": "18784-11351",
+  "what": "summary",
+  "reason": "summaries N4: adds three properties and a residential use"
+ },
+ {
+  "item": "18788-11523",
+  "what": "summary",
+  "reason": "summaries N4: adds local sporting groups"
+ },
+ {
+  "item": "18912-11827",
+  "what": "summary",
+  "reason": "summaries N4: adds a referral"
+ },
+ {
+  "item": "18877-11546",
+  "what": "summary",
+  "reason": "summaries N4: adds a service with a dock"
+ },
+ {
+  "item": "18788-11513",
+  "what": "summary",
+  "reason": "summaries N4: adds results"
+ },
+ {
+  "item": "18826-11465",
+  "what": "summary",
+  "reason": "summaries N4: adds a budget"
+ },
+ {
+  "item": "18786-11453",
+  "what": "summary",
+  "reason": "summaries N4: adds projects within specific areas"
+ },
+ {
+  "item": "18826-11473",
+  "what": "summary",
+  "reason": "summaries N5: repeats a cut-off heading as a full sentence"
+ },
+ {
+  "item": "18785-11407",
+  "what": "summary",
+  "reason": "summaries N6, review P2: says Council received the report, an act the notice says a summary leaves out"
+ },
+ {
+  "item": "18793-11892",
+  "what": "translation",
+  "lang": "tl",
+  "reason": "data V1, summaries V4 (card 01): Iniimpla and imendya are no Tagalog words"
+ },
+ {
+  "item": "18793-11892",
+  "what": "translation",
+  "lang": "fa",
+  "reason": "summaries N7, data V1 (card 01): the word for motion reads as movement"
+ },
+ {
+  "item": "18793-11885",
+  "what": "translation",
+  "lang": "fa",
+  "reason": "data V1, summaries N7 (card 09): the head noun is no Persian word, and a word reads as destination"
+ },
+ {
+  "item": "18793-11885",
+  "what": "translation",
+  "lang": "pa",
+  "reason": "data V1, summaries N7 (card 09): a broken verb and a non-word for renters"
+ },
+ {
+  "item": "18793-11888",
+  "what": "translation",
+  "lang": "tl",
+  "reason": "data V1, summaries V4 (card 12): reads as leadership and Plan of the Foundations"
+ },
+ {
+  "item": "18793-11888",
+  "what": "translation",
+  "lang": "pa",
+  "reason": "summaries N7, data V1 (card 12): a garbled word"
+ },
+ {
+  "item": "18793-11890",
+  "what": "translation",
+  "lang": "tl",
+  "reason": "data V1, summaries V4 (card 13): reads as a program of exploiting the towns, and Repazoning is no word"
+ },
+ {
+  "item": "18829-11790",
+  "what": "translation",
+  "lang": "pa",
+  "reason": "summaries N7, data V1 (card 19): a garbled word"
+ },
+ {
+  "item": "18792-11761",
+  "what": "translation",
+  "lang": "fa",
+  "reason": "summaries N7, data V1 (card 20): D-1 for CD-1, and a garbled word"
+ },
+ {
+  "item": "18822-11713",
+  "what": "translation",
+  "lang": "fa",
+  "reason": "summaries N7, data V1 (card 23): transparency for integrity"
+ },
+ {
+  "item": "18790-11626",
+  "what": "translation",
+  "lang": "pa",
+  "reason": "summaries N7 (card 26): a word reads as object"
+ },
+ {
+  "item": "18790-11626",
+  "what": "translation",
+  "lang": "fa",
+  "reason": "summaries N7, data V1 (card 26): a garbled word"
+ },
+ {
+  "item": "18789-11577",
+  "what": "translation",
+  "lang": "tl",
+  "reason": "data V1, summaries V4 (card 28): reads as to fill the preservation of overdose"
+ },
+ {
+  "item": "18789-11577",
+  "what": "translation",
+  "lang": "pa",
+  "reason": "summaries N7, data V1 (card 28): a garbled word"
+ },
+ {
+  "item": "18789-11577",
+  "what": "translation",
+  "lang": "es",
+  "reason": "summaries N7 (card 28): says close a site that was only proposed"
+ },
+ {
+  "item": "18789-11577",
+  "what": "translation",
+  "lang": "zh-Hant",
+  "reason": "review P1 (card 28): says end a site that was only proposed"
+ }
+]

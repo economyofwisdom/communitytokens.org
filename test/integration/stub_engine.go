@@ -36,6 +36,14 @@ type StubEngine struct {
 	// before the calls.
 	Pad int
 
+	// Answer, when set, gives each chat's answer from the request body the engine received, in
+	// place of StubAnswer, sent as one chunk when the chat streams. Set it before the calls.
+	Answer func(body []byte) string
+
+	// Fail, when set, answers a chat with 500 and an error body when it reports true for the
+	// request body, as an engine that runs out of memory does. Set it before the calls.
+	Fail func(body []byte) bool
+
 	srv      *httptest.Server
 	tags     []byte
 	show     map[string][]byte
@@ -99,8 +107,13 @@ func (e *StubEngine) chat(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	e.mu.Lock()
 	e.requests = append(e.requests, StubRequest{Path: r.URL.Path, Header: r.Header.Clone(), Body: body})
-	reasoning, hold, pad := e.Reasoning, e.Hold, e.Pad
+	reasoning, hold, pad, answerFn, failFn := e.Reasoning, e.Hold, e.Pad, e.Answer, e.Fail
 	e.mu.Unlock()
+	if failFn != nil && failFn(body) {
+		http.Error(w, `{"error":{"message":"the stub engine failed"}}`, http.StatusInternalServerError)
+		return
+	}
+	answer := answerFor(answerFn, body)
 	if !holdFor(r, hold) {
 		return
 	}
@@ -112,11 +125,11 @@ func (e *StubEngine) chat(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":{"message":"invalid body"}}`, http.StatusBadRequest)
 		return
 	}
-	completion := len(reasoning) + len(StubAnswer)
+	completion := len(reasoning) + len(answer)
 	usage := map[string]int{"prompt_tokens": StubPromptTokens, "completion_tokens": completion, "total_tokens": StubPromptTokens + completion}
 	if !req.Stream {
 		w.Header().Set("Content-Type", "application/json")
-		msg := map[string]string{"role": "assistant", "content": strings.Join(StubAnswer, "") + padding(pad)}
+		msg := map[string]string{"role": "assistant", "content": strings.Join(answer, "") + padding(pad)}
 		if len(reasoning) > 0 {
 			msg["reasoning"] = strings.Join(reasoning, "")
 		}
@@ -157,7 +170,7 @@ func (e *StubEngine) chat(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	for _, s := range StubAnswer {
+	for _, s := range answer {
 		if !chunk(delta(map[string]string{"content": s}), nil) {
 			return
 		}
@@ -184,8 +197,15 @@ func (e *StubEngine) nativeChat(w http.ResponseWriter, r *http.Request) {
 	}
 	e.mu.Lock()
 	e.requests = append(e.requests, StubRequest{Path: r.URL.Path, Header: r.Header.Clone(), Body: body})
-	reasoning, noCounts, hold, pad := e.Reasoning, e.NoCounts, e.Hold, e.Pad
+	reasoning, noCounts, hold, pad, answerFn, failFn := e.Reasoning, e.NoCounts, e.Hold, e.Pad, e.Answer, e.Fail
 	e.mu.Unlock()
+	if failFn != nil && failFn(body) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = io.WriteString(w, `{"error":"the stub engine failed"}`)
+		return
+	}
+	answer := answerFor(answerFn, body)
 	if !holdFor(r, hold) {
 		return
 	}
@@ -201,7 +221,7 @@ func (e *StubEngine) nativeChat(w http.ResponseWriter, r *http.Request) {
 	if req.Think != nil && !*req.Think {
 		reasoning = nil
 	}
-	completion := len(reasoning) + len(StubAnswer)
+	completion := len(reasoning) + len(answer)
 	line := func(v map[string]any) []byte {
 		v["model"], v["created_at"] = req.Model, time.Now().UTC().Format(time.RFC3339Nano)
 		b, _ := json.Marshal(v)
@@ -214,7 +234,7 @@ func (e *StubEngine) nativeChat(w http.ResponseWriter, r *http.Request) {
 		delete(final, "eval_count")
 	}
 	if req.Stream != nil && !*req.Stream {
-		msg := map[string]string{"role": "assistant", "content": strings.Join(StubAnswer, "") + padding(pad)}
+		msg := map[string]string{"role": "assistant", "content": strings.Join(answer, "") + padding(pad)}
 		if len(reasoning) > 0 {
 			msg["thinking"] = strings.Join(reasoning, "")
 		}
@@ -248,13 +268,22 @@ func (e *StubEngine) nativeChat(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	for _, s := range StubAnswer {
+	for _, s := range answer {
 		if !send(s, "") {
 			return
 		}
 	}
 	final["message"] = map[string]string{"role": "assistant", "content": ""}
 	_, _ = w.Write(line(final))
+}
+
+// answerFor is the answer to a chat with this body, in chunks: fn's text as one chunk when fn is
+// set, StubAnswer otherwise.
+func answerFor(fn func([]byte) string, body []byte) []string {
+	if fn == nil {
+		return StubAnswer
+	}
+	return []string{fn(body)}
 }
 
 // holdFor waits for a send on hold, when set, before the engine answers r, and reports false when

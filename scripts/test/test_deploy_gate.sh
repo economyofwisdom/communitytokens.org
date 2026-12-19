@@ -152,6 +152,25 @@ else
 	fail "the gate reads every attempt and every workflow run of the commit, all pages, with GETs"
 fi
 
+# The release workflow (deploy/release-gate.sh) names its repository and its own run: the gate reads
+# that repository, and the run asking is the one in-progress run it leaves out.
+: >"${STUB_ARGS}"
+if STUB_RUNS="completed success ${url}/1" STUB_WORKFLOWS="in_progress release ${url}/42" PATH=${path_with_gh} \
+	ci_green "${sha}" example/fork 42 >"${work}/out" 2>&1 &&
+	grep -q -x -F -- "repos/example/fork/commits/${sha}/check-runs?check_name=ci-status&filter=all&per_page=100" "${STUB_ARGS}" &&
+	grep -q -x -F -- "repos/example/fork/actions/runs?head_sha=${sha}&per_page=100" "${STUB_ARGS}"; then
+	pass "a named repository is the one read, and the asking run does not count as still going"
+else
+	fail "a named repository is the one read, and the asking run does not count as still going"
+fi
+if ! STUB_RUNS="completed success ${url}/1" STUB_WORKFLOWS="in_progress release ${url}/42
+in_progress ci ${url}/420" PATH=${path_with_gh} ci_green "${sha}" example/fork 42 >"${work}/out" 2>&1 &&
+	says "${url}/420"; then
+	pass "another run still going refuses beside the asking run"
+else
+	fail "another run still going refuses beside the asking run"
+fi
+
 # local_checks: a clean tree at a pushed commit. The gate decides whether it reaches dist/.
 local_check_run() { # local_check_run RUNS: local_checks in a subshell with git and origin stubbed
 	(

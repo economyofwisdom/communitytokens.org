@@ -259,6 +259,7 @@ The TLS approval route, `GET /internal/tls-ask`, is served on the internal liste
 |---|---|---|
 | Install command | `curl -fsSL https://communitytokens.org/install.sh \| sh -s -- CODE`, given by the enrollment page. When a `ct-agent run` already serves this computer's box, the run the installer starts says so and exits 0, and the open run takes the new enrollment | `deploy/install.sh:3-5`, `:10-11`; `internal/gateway/enroll.go:293-295` |
 | Downloads | the URL paths `/install.sh`, `/dl/SHA256SUMS` and `/dl/ct-agent-OS-ARCH` on the gateway, over HTTPS with TLS 1.2 or later | `deploy/install.sh:84-89`; `internal/gateway/api.go:156-157` |
+| Versioned releases | a pushed tag `vX.Y.Z-PRE` publishes a GitHub pre-release, and `vX.Y.Z` a draft, with the same file names as `/dl/` and build provenance; the tag's commit must be on main with a green `ci-status` (ADR 0037) | `.github/workflows/release.yml`; `deploy/release-gate.sh` |
 | Platforms | macOS or Linux, arm64 or amd64; under Rosetta the installer picks arm64 | `deploy/install.sh:56-73` |
 | Agent binary | `~/.communitytokens/bin/ct-agent`, mode 0755, with `SHA256SUMS` beside it | `deploy/install.sh:77`, `:109-111` |
 | Configuration | `~/.communitytokens/config.json`, mode 0600, holds the box token | `internal/agent/agent.go:79-84`, `:92-98`, `:118` |

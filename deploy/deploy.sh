@@ -208,13 +208,15 @@ origin_gate() {
 # a pass on "Re-run failed jobs" does not hide the attempt that failed); and no workflow run for
 # COMMIT is queued or in progress, since a later CI run counts before its ci-status job exists. gh
 # reads both with GETs, every page. Says how many attempts it read, and why it refuses.
-ci_green() {
-	local commit=$1 runs workflows n=0 bad=0 busy=0 status conclusion name url
+# deploy/release-gate.sh passes REPO, the repository its workflow runs in, and RUN, its own run's id,
+# which ci_green leaves out of the runs still going.
+ci_green() { # ci_green COMMIT [REPO [RUN]]
+	local commit=$1 repo=${2:-${REPO}} own_run=${3:-} runs workflows n=0 bad=0 busy=0 status conclusion name url
 	if ! command -v gh >/dev/null 2>&1; then
 		say "gh is not installed: the release gate reads ci-status with it"
 		return 1
 	fi
-	if ! runs=$(gh api --paginate "repos/${REPO}/commits/${commit}/check-runs?check_name=ci-status&filter=all&per_page=100" \
+	if ! runs=$(gh api --paginate "repos/${repo}/commits/${commit}/check-runs?check_name=ci-status&filter=all&per_page=100" \
 		--jq '.check_runs[] | "\(.status) \(.conclusion // "none") \(.html_url)"'); then
 		say "could not read the ci-status check runs of ${commit} with gh api"
 		return 1
@@ -235,13 +237,14 @@ ci_green() {
 		say "${bad} of ${n} ci-status attempts on ${commit} did not succeed"
 		return 1
 	fi
-	if ! workflows=$(gh api --paginate "repos/${REPO}/actions/runs?head_sha=${commit}&per_page=100" \
+	if ! workflows=$(gh api --paginate "repos/${repo}/actions/runs?head_sha=${commit}&per_page=100" \
 		--jq '.workflow_runs[] | "\(.status) \(.name) \(.html_url)"'); then
 		say "could not read the workflow runs of ${commit} with gh api"
 		return 1
 	fi
 	while read -r status name url; do
 		if [[ -z "${status}" || "${status}" = completed ]]; then continue; fi
+		if [[ -n "${own_run}" && "${url}" = */actions/runs/"${own_run}" ]]; then continue; fi
 		busy=$((busy + 1))
 		say "workflow ${name} ${status}: ${url}"
 	done <<<"${workflows}"

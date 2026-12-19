@@ -14,6 +14,7 @@
 # Other files in OUT (dist/screenshots/, say) are left alone.
 #
 # Usage: scripts/build.sh [OUT]     (OUT is relative to the repository root)
+#        CT_VERSION=X.Y.Z[-PRE] scripts/build.sh [OUT]
 # bash 3.2 (macOS) or later.
 set -euo pipefail
 
@@ -22,7 +23,15 @@ cd "${root}"
 out=${1:-dist}
 mod=github.com/past5/communitytokens.org
 
-version=$(sed -n 's/^[[:space:]]*Version[[:space:]]*= "\([^"]*\)"$/\1/p' internal/agent/agent.go)
+# CT_VERSION (the release workflow sets it from its tag) replaces the version in internal/agent.
+version=${CT_VERSION:-}
+if [[ -n "${version}" && ! "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+	echo "build.sh: CT_VERSION ${version} is not a version (X.Y.Z or X.Y.Z-PRE)" >&2
+	exit 1
+fi
+if [[ -z "${version}" ]]; then
+	version=$(sed -n 's/^[[:space:]]*Version[[:space:]]*= "\([^"]*\)"$/\1/p' internal/agent/agent.go)
+fi
 if [[ -z "${version}" ]]; then
 	echo "build.sh: could not read Version from internal/agent/agent.go" >&2
 	exit 1

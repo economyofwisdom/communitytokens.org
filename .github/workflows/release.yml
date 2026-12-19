@@ -1,0 +1,116 @@
+# Release: a maintainer pushes a tag vX.Y.Z or vX.Y.Z-PRE (as in v0.1.0-pre.1), and this workflow
+# publishes what scripts/build.sh makes: ct-agent for macOS, Linux and Windows, ct-exec, the gateway
+# and install.sh (ADR 0037).
+#
+# gate runs deploy/release-gate.sh, which sources deploy.sh's release gate: the tag's commit must be
+# on main with a green ci-status, and no other workflow run on it still going. build runs
+# scripts/build.sh, the recipe deploy.sh ships, with the tag's version stamped in, then
+# ./check.sh vulns-binary. publish checks SHA256SUMS, records build provenance for the binaries
+# (actions/attest-build-provenance; free on a public repository) and creates the GitHub release:
+# a pre-release, published, for a tag with a pre-release suffix; a draft for a vX.Y.Z tag, which a
+# maintainer signs and publishes (gates design, "Laptop reproduces and SSH-signs each release").
+# The assets are the files SHA256SUMS lists, which scripts/release-assets.sh reads, then SHA256SUMS:
+# the names the site serves under /dl/, so the list follows scripts/build.sh with no copy here.
+#
+# This workflow restores no cache, since a poisoned cache could reach a release. Steps run under
+# bash and call scripts through env --default-signal=PIPE, as ci.yml explains.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: read
+      actions: read
+    outputs:
+      prerelease: ${{ steps.gate.outputs.prerelease }}
+      version: ${{ steps.gate.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # origin_gate needs main's history to find the tag's commit on it.
+          fetch-depth: 0
+      - name: tag on main with a green ci-status
+        id: gate
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: env --default-signal=PIPE deploy/release-gate.sh "${TAG}"
+
+  build:
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: build (scripts/build.sh)
+        env:
+          CT_VERSION: ${{ needs.gate.outputs.version }}
+        run: env --default-signal=PIPE scripts/build.sh dist
+      - name: vulns-binary
+        run: env --default-signal=PIPE ./check.sh vulns-binary
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [gate, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      # The tagged commit, for scripts/release-assets.sh.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: dist/
+      - name: SHA256SUMS verifies
+        working-directory: dist
+        run: sha256sum --check --strict SHA256SUMS
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
+      - name: create the release
+        working-directory: dist
+        env:
+          TAG: ${{ github.ref_name }}
+          PRERELEASE: ${{ needs.gate.outputs.prerelease }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          list=$(env --default-signal=PIPE ../scripts/release-assets.sh .)
+          mapfile -t files <<<"${list}"
+          if [[ "${PRERELEASE}" = true ]]; then
+            gh release create "${TAG}" --verify-tag --prerelease --generate-notes --title "${TAG}" "${files[@]}"
+          else
+            gh release create "${TAG}" --verify-tag --draft --generate-notes --title "${TAG}" "${files[@]}"
+          fi

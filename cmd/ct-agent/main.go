@@ -1,10 +1,10 @@
 // Command ct-agent shares a model on this computer through communitytokens.org.
 //
 //	ct-agent enroll CODE [--server URL] [--engine URL] [--model NAME] [--no-save-token]
-//	                     [--token-stdin | --token-fd N] [--engine-key-fd N] [--config PATH]
-//	ct-agent configure [--engine URL] [--model NAME] [--engine-key-fd N] [--config PATH]
+//	                     [--token-stdin | --token-fd N] [--engine-key-fd N] [--json] [--config PATH]
+//	ct-agent configure [--engine URL] [--model NAME] [--engine-key-fd N] [--json] [--config PATH]
 //	ct-agent run [--keep-alive DURATION] [--no-preload] [--token-stdin | --token-fd N]
-//	             [--engine-key-fd N] [--config PATH]
+//	             [--engine-key-fd N] [--events json] [--config PATH]
 //	ct-agent status [--config PATH]
 package main
 
@@ -15,14 +15,13 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"runtime"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/past5/communitytokens.org/internal/agent"
+	"github.com/past5/communitytokens.org/internal/agent/event"
 	"github.com/past5/communitytokens.org/internal/proto"
 )
 
@@ -54,9 +53,16 @@ enroll, configure and run take --engine-key-fd N: a supervisor whose engine want
 on the first line of inherited descriptor N. ct-agent sends it as a bearer
 token to the engine alone, and never prints or saves it; enroll and configure need --engine with it.
 
+A program that runs ct-agent can read JSON lines on standard output: enroll and configure take
+--json, and write their result or an error with a stable code, and ask nothing; run takes
+--events json, and writes one line per event. The human lines go to standard error then.
+
+SIGTERM drains a run: new calls get 503, the calls in flight finish, and run stops once none is
+left. Ctrl-C, or a signal during the drain, stops it at once.
+
 On Windows, N in --token-fd and --engine-key-fd is the value of an inherited handle, and
-Ctrl-Break stops a run as Ctrl-C does. A supervisor that starts ct-agent in a new process group
-stops it with Ctrl-Break.
+Ctrl-Break drains a run as SIGTERM does. A supervisor that starts ct-agent in a new process group
+drains it with Ctrl-Break. Closing the console, logging off and shutting down stop it at once.
 `
 
 // runAgent serves the box; tests stand in for it.
@@ -68,26 +74,40 @@ var enrollAgent = agent.Enroll
 // stdin is where --token-stdin reads; nil is os.Stdin. Tests stand in for it.
 var stdin io.Reader
 
+// drainRequest closes when the supervisor asks run to drain (drainSignal). main makes it, and nil
+// never closes. Tests stand in for it.
+var drainRequest <-chan struct{}
+
 var synopsis = map[string]string{
 	"enroll": "ct-agent enroll CODE [--server URL] [--engine URL] [--model NAME] [--no-save-token] " +
-		"[--token-stdin | --token-fd N] [--engine-key-fd N] [--config PATH]",
-	"configure": "ct-agent configure [--engine URL] [--model NAME] [--engine-key-fd N] [--config PATH]",
-	"run":       "ct-agent run [--keep-alive DURATION] [--no-preload] [--token-stdin | --token-fd N] [--engine-key-fd N] [--config PATH]",
-	"status":    "ct-agent status [--config PATH]",
+		"[--token-stdin | --token-fd N] [--engine-key-fd N] [--json] [--config PATH]",
+	"configure": "ct-agent configure [--engine URL] [--model NAME] [--engine-key-fd N] [--json] [--config PATH]",
+	"run": "ct-agent run [--keep-alive DURATION] [--no-preload] [--token-stdin | --token-fd N] [--engine-key-fd N] " +
+		"[--events json] [--config PATH]",
+	"status": "ct-agent status [--config PATH]",
 }
 
-// stopSignals end a run the way Ctrl-C does: the agent finishes the calls in flight and exits. On
-// Windows, Go delivers Ctrl-C and Ctrl-Break as os.Interrupt, and closing the console, logging off
-// and shutting down as syscall.SIGTERM.
-var stopSignals = []os.Signal{os.Interrupt, syscall.SIGTERM}
-
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), stopSignals...)
-	go func() {
-		<-ctx.Done()
-		stop() // a second Ctrl-C ends the program at once
-	}()
+	ctx, stop := context.WithCancel(context.Background())
+	sigs := make(chan os.Signal, 2)
+	reset := notifyStops(sigs)
+	drain := make(chan struct{})
+	drainRequest = drain
+	go watchStops(sigs, len(os.Args) > 1 && os.Args[1] == "run", drain, stop, reset)
 	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// watchStops turns the stop signals into run's two stops. drainSignal closes drain for run, which
+// then lets its calls in flight finish; a signal after it, or any other stop signal, stops at once
+// (abort). A command other than run stops at once on either. After abort the signals go back to
+// the system (reset), so one more ends the program at once.
+func watchStops(sigs <-chan os.Signal, drains bool, drain chan<- struct{}, abort, reset func()) {
+	if s := <-sigs; drains && s == drainSignal {
+		close(drain)
+		<-sigs
+	}
+	abort()
+	reset()
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -152,6 +172,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fs.BoolVar(noSaveToken, "no-save-token", false, "save config.json without the box token and print the token once, "+
 			"on a line that starts with \"ct-box-token: \", for a supervisor to keep")
 	}
+	jsonOut, eventsFormat := new(bool), new(string)
+	if cmd == "enroll" || cmd == "configure" {
+		fs.BoolVar(jsonOut, "json", false, "write the result, or an error with a stable code, as JSON lines on standard output "+
+			"and the human lines on standard error, for a program that runs ct-agent; ask nothing")
+	}
+	if cmd == "run" {
+		fs.StringVar(eventsFormat, "events", "", "`json`: one JSON line per event on standard output, and the human lines on "+
+			"standard error, for a program that runs ct-agent")
+	}
 	if cmd == "run" {
 		fs.DurationVar(keepAlive, "keep-alive", agent.DefaultKeepAlive,
 			"how long Ollama keeps a shared model loaded after each call, such as 30m or 2h; 0 leaves Ollama's "+
@@ -174,15 +203,39 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return 2
 	}
+	// The JSON lines carry the reports (package event) under --json and --events json.
+	var events *event.Writer
+	if *jsonOut || *eventsFormat == "json" {
+		events = event.NewWriter(stdout)
+	}
+	// failed ends a command that failed with exit: as the error line f under --json and
+	// --events json, and otherwise as the human lines human prints.
+	failed := func(exit int, f *event.Failure, human func()) int {
+		if events != nil {
+			_ = events.Write(f)
+		} else {
+			human()
+		}
+		return exit
+	}
+	usageError := func(msg string) int {
+		return failed(2, &event.Failure{Code: event.CodeUsage, Message: msg}, func() {
+			_, _ = fmt.Fprintf(stderr, "ct-agent: %s\n", msg)
+			fs.Usage()
+		})
+	}
+	commandError := func(err error) int {
+		f := &event.Failure{Code: event.Code(err), Message: err.Error()}
+		return failed(1, f, func() { _, _ = fmt.Fprintln(stderr, f.Text()) })
+	}
+	if *eventsFormat != "" && *eventsFormat != "json" {
+		return usageError("--events takes json")
+	}
 	if *keepAlive < 0 {
-		_, _ = fmt.Fprintf(stderr, "ct-agent: --keep-alive must be 0 or more, such as 30m or 2h\n")
-		fs.Usage()
-		return 2
+		return usageError("--keep-alive must be 0 or more, such as 30m or 2h")
 	}
 	if *slots < 0 || *slots > 2 {
-		_, _ = fmt.Fprintf(stderr, "ct-agent: --slots must be between 0 and 2\n")
-		fs.Usage()
-		return 2
+		return usageError("--slots must be between 0 and 2")
 	}
 	var allowToolsSet, allowEndpointsSet, vouchedOnlySet, tokenFDSet, engineKeyFDSet bool
 	fs.Visit(func(f *flag.Flag) {
@@ -201,9 +254,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	})
 	allowEndpoints, epErr := parseEndpointsFlag(*allowEndpointsRaw)
 	if epErr != nil {
-		_, _ = fmt.Fprintf(stderr, "ct-agent: %v\n", epErr)
-		fs.Usage()
-		return 2
+		return usageError(epErr.Error())
 	}
 	msg := ""
 	switch {
@@ -216,14 +267,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		msg = fdFlagProblem("--engine-key-fd", *engineKeyFD)
 	}
 	if msg != "" {
-		_, _ = fmt.Fprintf(stderr, "ct-agent: %s\n", msg)
-		fs.Usage()
-		return 2
+		return usageError(msg)
 	}
 	want := map[string]int{"enroll": 1, "configure": 0, "run": 0, "status": 0}[cmd]
 	if len(pos) != want {
-		_, _ = fmt.Fprintf(stderr, "Usage: %s\n", synopsis[cmd])
-		return 2
+		return failed(2, &event.Failure{Code: event.CodeUsage, Message: "Usage: " + synopsis[cmd]},
+			func() { _, _ = fmt.Fprintf(stderr, "Usage: %s\n", synopsis[cmd]) })
 	}
 	// Secrets from a supervisor go to the agent in memory only (ADR 0021, ADR 0022).
 	var token, engineKey string
@@ -241,8 +290,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		engineKey, err = engineKeySecret.readFD(*engineKeyFD, "--engine-key-fd")
 	}
 	if err != nil {
-		_, _ = fmt.Fprintln(stderr, "ct-agent:", err)
-		return 1
+		return commandError(err)
 	}
 	modelArg := strings.Join(models, ",")
 	env := agent.Env{
@@ -261,19 +309,32 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		Token:             token,
 		NoSaveToken:       *noSaveToken,
 		EngineKey:         engineKey,
+		Events:            events,
+	}
+	// ask is where enroll and configure read their answers: the terminal, unless JSON lines go
+	// to a program, which nothing is asked of.
+	ask := func() (io.Reader, func()) {
+		if events != nil {
+			return nil, func() {}
+		}
+		return promptInput(os.Stdin, openTerminal)
+	}
+	if events != nil { // standard output holds the JSON lines alone
+		env.Out = stderr
 	}
 	switch cmd {
 	case "enroll":
-		in, done := promptInput(os.Stdin, openTerminal)
+		in, done := ask()
 		env.In = in
 		err = enrollAgent(ctx, env, pos[0], *server, modelArg)
 		done()
 	case "configure":
-		in, done := promptInput(os.Stdin, openTerminal)
+		in, done := ask()
 		env.In = in
 		err = agent.Configure(ctx, env, modelArg)
 		done()
 	case "run":
+		env.Drain = drainRequest
 		err = runAgent(ctx, env)
 	case "status":
 		err = agent.Status(ctx, env)
@@ -282,8 +343,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if err != nil {
-		_, _ = fmt.Fprintln(stderr, "ct-agent:", err)
-		return 1
+		return commandError(err)
 	}
 	return 0
 }

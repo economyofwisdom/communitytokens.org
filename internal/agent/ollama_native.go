@@ -889,6 +889,7 @@ func (rl *relay) serveNative(ctx context.Context, send func(proto.Frame) error, 
 		if c != nil {
 			if u := c.usage(); u != nil {
 				tokens = fmt.Sprintf(", %d prompt + %d completion tokens", u["prompt_tokens"], u["completion_tokens"])
+				callOf(ctx).setTokens(u["prompt_tokens"], u["completion_tokens"])
 			}
 		}
 		rl.say("request %d done: %d%s, %.1f s", n, status, tokens, time.Since(start).Seconds())

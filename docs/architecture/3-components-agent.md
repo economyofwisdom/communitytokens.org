@@ -113,7 +113,7 @@ flowchart LR
 
 | Box | What it does | Code |
 |---|---|---|
-| CLI commands | Reads the command and its flags, turns Ctrl-C and SIGTERM into a cancelled context, and calls Enroll, Run or Status | `cmd/ct-agent/main.go:52-59` |
+| CLI commands | Reads the command and its flags, turns SIGTERM (Ctrl-Break on Windows) into run's drain request and Ctrl-C into a cancelled context, and calls Enroll, Run or Status | `cmd/ct-agent/main.go` (`main`, `watchStops`); `cmd/ct-agent/stop_notwindows.go`; `cmd/ct-agent/stop_windows.go` |
 | Enroll | Detects the engine and the hardware, asks which model to share, redeems the code, prints the confirmation code, polls for the box token, saves the config | `internal/agent/agent.go:673-798` |
 | Status | Prints the saved box, server, API address, shared models, the engine's state and the box's status on the gateway | `internal/agent/agent.go:916-977` |
 | Run loop and connection | Loads the config, takes the lock, detects the engine at start and builds the card (`prepare`), dials, sends `hello`, serves frames, pings every 15 s, reconnects with backoff, rereads the config after a refused token and takes a new enrollment for the same box from it (`reload`, which reads the engine again when the models or the engine address changed). On Ollama, while connected, it preloads the first shared model, keeps it loaded while idle and reports the loaded models in `loaded` frames (`warm`; [Preloading the first shared model](#preloading-the-first-shared-model)) | `internal/agent/agent.go:1001-1037`, `:1078-1172`, `:1208-1302`, `:1320-1468` |
@@ -347,9 +347,9 @@ The card holds no secret (`internal/proto/frame.go:109-158`). Frame types the ag
 
 | Command | Positional arguments | Flags | What it does | Network calls | Code |
 |---|---|---|---|---|---|
-| `enroll CODE` | exactly 1 | `--config`, `--server`, `--engine`, `--model`, `--no-save-token`, `--token-stdin`, `--token-fd`, `--engine-key-fd` | Enrolls this computer with the code from the page; [5-dynamic-enrollment.md](5-dynamic-enrollment.md) has the steps | `POST /api/enroll/redeem`, `GET /api/enroll/token` every 2 s; the engine on loopback | `cmd/ct-agent/main.go:65-66`, `:248-252`; `internal/agent/agent.go:713-850` |
-| `configure` | none | `--config`, `--engine`, `--model`, `--engine-key-fd` | Updates the saved `engine_base_url` and `models` in `config.json` while keeping `server`, `box` and `token` unchanged, requiring no new enrollment code; the next `ct-agent run` publishes the refreshed card in its opening `hello` | the engine on loopback | `cmd/ct-agent/main.go:67`, `:253-257`; `internal/agent/agent.go:855-923` |
-| `run` | none | `--config`, `--keep-alive`, `--no-preload`, `--token-stdin`, `--token-fd`, `--engine-key-fd` | Serves the box until Ctrl-C | WebSocket `/agent/connect`; the engine on loopback | `cmd/ct-agent/main.go:68`, `:153`, `:258-259`; `internal/agent/agent.go:1063-1114` |
+| `enroll CODE` | exactly 1 | `--config`, `--server`, `--engine`, `--model`, `--no-save-token`, `--token-stdin`, `--token-fd`, `--engine-key-fd`, `--json` | Enrolls this computer with the code from the page; [5-dynamic-enrollment.md](5-dynamic-enrollment.md) has the steps | `POST /api/enroll/redeem`, `GET /api/enroll/token` every 2 s; the engine on loopback | `cmd/ct-agent/main.go:65-66`, `:248-252`; `internal/agent/agent.go:713-850` |
+| `configure` | none | `--config`, `--engine`, `--model`, `--engine-key-fd`, `--json` | Updates the saved `engine_base_url` and `models` in `config.json` while keeping `server`, `box` and `token` unchanged, requiring no new enrollment code; the next `ct-agent run` publishes the refreshed card in its opening `hello` | the engine on loopback | `cmd/ct-agent/main.go:67`, `:253-257`; `internal/agent/agent.go:855-923` |
+| `run` | none | `--config`, `--keep-alive`, `--no-preload`, `--token-stdin`, `--token-fd`, `--engine-key-fd`, `--events` | Serves the box until Ctrl-C, or until the calls in flight end after SIGTERM | WebSocket `/agent/connect`; the engine on loopback | `cmd/ct-agent/main.go:68`, `:153`, `:258-259`; `internal/agent/agent.go:1063-1114` |
 | `status` | none | `--config` | Prints the box, server, API address, shared models, engine and the box's status on the gateway | `GET /api/boxes/<box>`; the engine on loopback | `cmd/ct-agent/main.go:69`, `:153`, `:260-265`; `internal/agent/agent.go:968-1037` |
 | `version`, `--version` | | | Prints `ct-agent <Version> (<Revision>)` | none | `cmd/ct-agent/main.go:91-93` |
 | `help`, `-h`, `-help`, `--help` | | | Prints the usage text to standard output | none | `cmd/ct-agent/main.go:88-90` |
@@ -368,6 +368,8 @@ The card holds no secret (`internal/proto/frame.go:109-158`). Frame types the ag
 | `--no-save-token` | enroll | off | Saves `config.json` without the box token, with `token_from_supervisor: true`, and prints the token once on standard output, on its own line, as `ct-box-token: <token>`, for the program that ran enroll to keep (ADR 0021) | `cmd/ct-agent/main.go:138-141`; `internal/agent/agent.go:98`, `:832-834`, `:841-845` |
 | `--token-stdin` | enroll, run | off | Reads the box token from the first line of standard input, trimmed. `run` serves with it in place of a saved token; `enroll` sends it as `box_token`, the proof of possession for a taken name. The token stays in memory: the agent writes it to no file and prints it nowhere (ADR 0021) | `cmd/ct-agent/main.go:133-134`, `:214-219`; `cmd/ct-agent/secret.go:33-46`; `internal/agent/agent.go:803-804`, `:1082-1085` |
 | `--token-fd N` | enroll, run | unset | As `--token-stdin`, from the first line of inherited descriptor `N`, which the agent then closes. On Windows `N` is the value of an inherited handle. Descriptors 1 and 2 (on Windows, the standard output and error handles) exit 2; a descriptor or handle that is not open exits 1. macOS, Linux and Windows; another system exits 1 and names `--token-stdin` | `cmd/ct-agent/main.go:135-136`, `:195-197`, `:220-221`; `cmd/ct-agent/secret_fd_unix.go`; `cmd/ct-agent/secret_fd_windows.go`; `cmd/ct-agent/secret_fd_other.go` |
+| `--json` | enroll, configure | off | Writes the command's result, or an error line with a stable code, as JSON lines on standard output, and the human lines on standard error; asks nothing, as with no terminal. [Reports for a program that runs ct-agent](#reports-for-a-program-that-runs-ct-agent) has the lines | `cmd/ct-agent/main.go`; `internal/agent/event/event.go` |
+| `--events json` | run | off | Writes one JSON line per event on standard output, and the human lines on standard error; any other value exits 2 | `cmd/ct-agent/main.go`; `internal/agent/event/event.go` |
 | `-h`, `-help`, `--help` after a command | enroll, run, status | | Prints that command's usage to standard output, exit 0 | `cmd/ct-agent/main.go:102-104`, `:154-156` |
 
 A flag given to a command that does not define it fails with `flag provided but not defined`, exit 2 (`cmd/ct-agent/main_test.go:119`).
@@ -375,11 +377,74 @@ A flag given to a command that does not define it fails with `flag provided but 
 | Case | Exit code | Code |
 |---|---|---|
 | Success, help, version | 0 | `cmd/ct-agent/main.go:88-93`, `:270` |
-| Ctrl-C or SIGTERM during `run` (on Windows, Ctrl-C, Ctrl-Break, closing the console, logging off or shutting down): the WebSocket closes with reason `ct-agent stopped`, engine calls are aborted, and `run` returns | 0 | `cmd/ct-agent/main.go:73-77`; `internal/agent/agent.go:1292-1295`, `:1495-1500` |
-| A second Ctrl-C | ends the program at once | `cmd/ct-agent/main.go:74-77` |
+| Ctrl-C during `run` (on Windows also closing the console, logging off or shutting down): the WebSocket closes with reason `ct-agent stopped`, engine calls are aborted, and `run` returns | 0 | `cmd/ct-agent/main.go` (`watchStops`); `internal/agent/agent.go` (`serve`) |
+| SIGTERM during `run` (on Windows, Ctrl-Break): a drain. New calls get 503 `box is shutting down`, the calls in flight finish, then the WebSocket closes with reason `ct-agent stopped` and `run` returns. The gateway's call limits end a call that runs long with a `cancel` frame, so the drain lasts no longer than the gateway would wait. Not connected, `run` returns at once | 0 | `cmd/ct-agent/main.go` (`watchStops`); `internal/agent/agent.go` (`Run`, `serve`) |
+| SIGTERM or Ctrl-Break to `enroll`, `configure` or `status` | stops it as Ctrl-C does | `cmd/ct-agent/main.go` (`watchStops`) |
+| A signal during a drain, or a second Ctrl-C | stops at once; one more ends the program at once | `cmd/ct-agent/main.go` (`watchStops`) |
 | Missing or unknown command, flag error, wrong count of positional arguments, negative keep-alive, both `--token-stdin` and `--token-fd`, `--token-fd` below 0 or naming standard output or error | 2 | `cmd/ct-agent/main.go:84`, `:97`, `:158`, `:163`, `:204`, `:209` |
 | `status` with no configuration | 1 | `cmd/ct-agent/main.go:262-264` |
 | Any other error from enroll, run or status, printed as `ct-agent: <error>` | 1 | `cmd/ct-agent/main.go:266-269` |
+
+The exit codes are the same with `--json` and `--events json`; the error line's code tells the failures apart.
+
+## Reports for a program that runs ct-agent
+
+A program that starts `ct-agent` for its user, such as a desktop model manager that runs the engine as well, reads JSON lines on standard output: `--json` on `enroll` and `configure`, and `--events json` on `run`. Standard output then holds JSON lines alone, and the human lines that are no report go to standard error. Each report is one value of `internal/agent/event/event.go`, written once: as its JSON line under those flags, and otherwise as the human lines it always printed, which `internal/agent/output_test.go` pins word for word. `internal/agent/event/event_test.go` pins every line, and checks this page has a row for each type and code. ADR 0038 records the decision.
+
+Every line is one JSON object that opens with three fields:
+
+| Field | Meaning |
+|---|---|
+| `v` | The schema version, 1. A later release may add fields, types and codes under version 1; a rename or a removal takes version 2 |
+| `type` | The line's type, from the tables below |
+| `time` | When the line was written: RFC 3339 in UTC with milliseconds |
+
+A list is written as `[]` when empty. An optional field is left out when it has no value. Prompt and answer text appear in no line.
+
+### Results of enroll and configure
+
+`enroll --json` writes `confirm` as soon as the gateway gives the confirmation code, then waits for Confirm as it does without the flag, and writes `enrolled` or `error`. `configure --json` writes `configured` or `error`. With `--json` neither asks anything: without `--model` they share model 1, as with no terminal.
+
+| Type | Fields |
+|---|---|
+| `confirm` | `confirm_code` (`XXX-XXX`, for the producer to type on the page), `expires_at` (10 minutes after redeem) |
+| `enrolled` | `box`, `server`, `api`, `config`, and with `--no-save-token` `box_token`, which the line carries in place of the `ct-box-token: ` line (ADR 0021) |
+| `configured` | `box`, `config` |
+| `error` | `error` (a code below), `message` (the text a person reads); the last line of a command that failed, `run` included |
+
+### Events of run
+
+| Type | When | Fields |
+|---|---|---|
+| `starting` | `run` took the configuration's lock | `box`, `server`, `agent_version` |
+| `engine_detected` | `run` read the engine at start or after a new enrollment, or a call reached the engine again after `engine_lost` | `engine` (`name`, optional `version`, `url`), `models` (the shared models the engine has), `capabilities` (the endpoints on the card) |
+| `engine_lost` | a call could not reach the engine; written once until a call reaches it again | `engine_url`, `reason` |
+| `connected` | the gateway welcomed the agent: the box is online | `box`, `api`, `models` |
+| `disconnected` | the connection ended, or could not open | `reason`, `was_connected`, `token_refused` (`run` reads `config.json` again first), `retry_in_ms` |
+| `call` | one relayed call ended | `endpoint` (such as `/v1/chat/completions`), optional `model`, optional `status` (the HTTP status sent back), `outcome` (`completed`: the engine's answer went back; `refused`: the agent answered itself, as for a model not shared or a call during a drain; `failed`: an error frame, with optional `error`, such as `engine unavailable`; `cancelled`: the gateway or a stop ended it first), optional `tokens_in` and `tokens_out` (the engine's counts, left out when it reported none), `duration_ms` |
+| `shutting_down` | `run` began to stop | `mode` (`drain` after SIGTERM or Ctrl-Break, `abort` otherwise), `in_flight` |
+| `stopped` | `run` returns without an error: its last line | `box`, `reason` (`stopped`, `drained`, or `already_serving`: another run serves this box from this configuration) |
+
+### Error codes
+
+| Code | Meaning |
+|---|---|
+| `usage` | a command, flag or argument is wrong. A flag the parser refuses prints its human error alone, exit 2 |
+| `not_enrolled` | there is no `config.json` |
+| `config_invalid` | `config.json` cannot be read or lacks what the command needs, such as the box token for `run` |
+| `engine_address` | the engine address is not a loopback address |
+| `engine_unavailable` | no engine answers |
+| `model_unavailable` | the engine lacks the model, or has none |
+| `gateway_unreachable` | the gateway cannot be reached |
+| `gateway_refused` | the gateway answered with an error, such as an unknown enrollment code |
+| `token_refused` | the gateway no longer accepts the box token |
+| `box_disabled` | the operator disabled the box |
+| `confirm_timeout` | nobody pressed Confirm within 10 minutes |
+| `locked` | another run serves another box from this configuration |
+| `stopped` | a signal stopped the command before it finished |
+| `internal` | anything else |
+
+A code keeps its meaning; a later release may add codes.
 
 ## The configuration file
 
@@ -423,7 +488,7 @@ ct-agent ships for windows/amd64 and windows/arm64 as `ct-agent-windows-<arch>.e
 
 | Topic | On Windows | Code |
 |---|---|---|
-| Stopping `run` | Go turns Ctrl-C and Ctrl-Break into `os.Interrupt`, and closing the console, logging off and shutting down into `SIGTERM`, so each one drains the run as Ctrl-C does. A supervisor starts the agent with `CREATE_NEW_PROCESS_GROUP` and sends `CTRL_BREAK_EVENT` to that group: a new group ignores Ctrl-C, and the event reaches the agent alone. The event reaches processes that share the sender's console; a supervisor with no console of its own attaches to the agent's with `AttachConsole` first | `cmd/ct-agent/main.go`; `cmd/ct-agent/stop_test.go` |
+| Stopping `run` | Ctrl-Break drains the run as SIGTERM does elsewhere. Go turns Ctrl-C and Ctrl-Break alike into `os.Interrupt`, so a console control handler of the agent's own, which Windows calls before Go's, takes Ctrl-Break. Ctrl-C, and closing the console, logging off and shutting down, which Go turns into `SIGTERM`, stop at once. A supervisor starts the agent with `CREATE_NEW_PROCESS_GROUP` and sends `CTRL_BREAK_EVENT` to that group: a new group ignores Ctrl-C, and the event reaches the agent alone. A second `CTRL_BREAK_EVENT` stops at once. The event reaches processes that share the sender's console; a supervisor with no console of its own attaches to the agent's with `AttachConsole` first | `cmd/ct-agent/stop_windows.go`; `cmd/ct-agent/main.go` (`watchStops`); `cmd/ct-agent/stop_test.go` |
 | `--token-fd N`, `--engine-key-fd N` | `N` is the decimal value of an inherited handle, such as the read end of an anonymous pipe made inheritable. A Go supervisor sets `SysProcAttr.AdditionalInheritedHandles`; another sets `bInheritHandles` in `CreateProcess`, ideally with `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` naming that handle alone | `cmd/ct-agent/secret_fd_windows.go` |
 | The prompts | `enroll` and `configure` ask on the console's input buffer, `CONIN$`, in place of `/dev/tty` | `cmd/ct-agent/main.go` |
 | `config.json` | Mode 0600 grants nothing on Windows. The file gets a protected access list with one entry, full access for the user who wrote it, so it inherits no entry from its folder. An administrator can still take ownership of it, as root can read a 0600 file. The folder keeps the access list it inherits from the user's profile | `internal/privfile/restrict_windows.go` |
@@ -501,6 +566,8 @@ The code decides in each case.
 - `internal/agent/ollama_native.go`
 - `internal/agent/keepalive.go`
 - `internal/agent/warm.go`
+- `internal/agent/timing.go`
+- `internal/agent/event/event.go`
 - `internal/agent/lock_unix.go`
 - `internal/agent/lock_other.go`
 - `internal/proto/frame.go`

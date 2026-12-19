@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/past5/communitytokens.org/internal/agent/event"
 	"github.com/past5/communitytokens.org/internal/engine"
 	"github.com/past5/communitytokens.org/internal/hw"
 	"github.com/past5/communitytokens.org/internal/privfile"
@@ -94,9 +95,8 @@ type Config struct {
 }
 
 // TokenLinePrefix starts the one line enroll --no-save-token prints with the new box token, so the
-// supervisor that ran enroll can read the token from standard output and keep it (ADR 0021). The
-// token follows the prefix to the end of the line.
-const TokenLinePrefix = "ct-box-token: " //nolint:gosec // G101: the label of an output line, which holds no credential
+// supervisor that ran enroll can read the token from standard output and keep it (ADR 0021).
+const TokenLinePrefix = event.TokenLinePrefix
 
 // supervisorFlags is how a supervisor hands run its box token.
 const supervisorFlags = "--token-stdin or --token-fd N"
@@ -115,14 +115,14 @@ func LoadConfig(path string) (Config, error) {
 	var c Config
 	b, err := os.ReadFile(path) //nolint:gosec // G304: path is the producer's own configuration file, from --config or the default
 	if errors.Is(err, fs.ErrNotExist) {
-		return c, fmt.Errorf("%w: no configuration at %s; run the command from communitytokens.org to enroll this computer",
-			ErrNotEnrolled, path)
+		return c, event.WithCode(event.CodeNotEnrolled, fmt.Errorf("%w: no configuration at %s; run the command from "+
+			"communitytokens.org to enroll this computer", ErrNotEnrolled, path))
 	}
 	if err != nil {
 		return c, err
 	}
 	if err := json.Unmarshal(b, &c); err != nil {
-		return c, fmt.Errorf("reading %s: %w", path, err)
+		return c, event.WithCode(event.CodeConfigInvalid, fmt.Errorf("reading %s: %w", path, err))
 	}
 	return c, nil
 }
@@ -196,6 +196,14 @@ type Env struct {
 	// the model reads and every relayed call. It goes on no other request, and the agent neither
 	// prints nor saves it. Enroll and configure take it only with EngineURL. Status sends none.
 	EngineKey string
+	// Events takes the reports of package event as JSON lines, for a program that runs ct-agent:
+	// enroll's and configure's results, and run's events. Each report then goes there alone, and
+	// Out keeps the lines that are no report. nil prints each report's human text on Out.
+	Events *event.Writer
+	// Drain closes when the program that runs ct-agent asks run to stop once the calls in flight
+	// end (SIGTERM). Run then answers new calls with 503 and returns when none is in flight. nil
+	// never closes; the end of run's context still stops it at once.
+	Drain <-chan struct{}
 }
 
 func (e Env) withDefaults() (Env, error) {
@@ -247,6 +255,15 @@ func (e Env) withDefaults() (Env, error) {
 }
 
 func (e Env) printf(format string, args ...any) { _, _ = fmt.Fprintf(e.Out, format, args...) }
+
+// report writes ev once: as its JSON line when Events reads them, and otherwise as its human text.
+func (e Env) report(ev event.Event) {
+	if e.Events != nil {
+		_ = e.Events.Write(ev)
+	} else if text := ev.Text(); text != "" {
+		e.printf("%s\n", text)
+	}
+}
 
 // lockedWriter keeps lines from goroutines whole: fmt.Fprintf makes one Write per call.
 type lockedWriter struct {
@@ -614,24 +631,25 @@ func detectEngine(ctx context.Context, env Env, wantModel string) (proto.EngineI
 	if env.EngineURL != "" {
 		base, err := normalizeEngineURL(env.EngineURL)
 		if err != nil {
-			return proto.EngineInfo{}, nil, err
+			return proto.EngineInfo{}, nil, event.WithCode(event.CodeEngineAddress, err)
 		}
 		info, models, err := engine.DetectAt(engine.WithKey(ctx, env.EngineKey), base)
 		if err != nil {
-			return proto.EngineInfo{}, nil, fmt.Errorf("%w: start Ollama, LM Studio, vLLM, llama.cpp's llama-server or another OpenAI-compatible server on this computer and run the command again", err)
+			return proto.EngineInfo{}, nil, event.WithCode(event.CodeEngineUnavailable, fmt.Errorf("%w: start Ollama, LM Studio, vLLM, llama.cpp's llama-server or another OpenAI-compatible server on this computer and run the command again", err))
 		}
 		return info, models, nil
 	}
 	if env.EngineKey != "" {
-		return proto.EngineInfo{}, nil, errors.New("an engine key goes only to the engine it is for: name that engine with --engine")
+		return proto.EngineInfo{}, nil, event.WithCode(event.CodeUsage,
+			errors.New("an engine key goes only to the engine it is for: name that engine with --engine"))
 	}
 	found, err := engine.DetectAll(ctx)
 	if err != nil {
 		var none *engine.NoEngineError
 		if errors.As(err, &none) {
-			return proto.EngineInfo{}, nil, err
+			return proto.EngineInfo{}, nil, event.WithCode(event.CodeEngineUnavailable, err)
 		}
-		return proto.EngineInfo{}, nil, fmt.Errorf("%w: start Ollama, LM Studio, vLLM or llama.cpp's llama-server on this computer and run the command again", err)
+		return proto.EngineInfo{}, nil, event.WithCode(event.CodeEngineUnavailable, fmt.Errorf("%w: start Ollama, LM Studio, vLLM or llama.cpp's llama-server on this computer and run the command again", err))
 	}
 	picked, err := chooseEngine(env, found, wantModel)
 	if err != nil {
@@ -730,17 +748,19 @@ func Enroll(ctx context.Context, env Env, code, server, model string) error {
 		server = DefaultServer
 	}
 	if server, err = checkServer(server); err != nil {
-		return err
+		return event.WithCode(event.CodeUsage, err)
 	}
 	code = strings.TrimSpace(code)
 	if code == "" || len(code) > 128 || strings.ContainsAny(code, " \t\r\n/?#&%") {
-		return errors.New("the enrollment code is missing or malformed: copy the whole command from communitytokens.org")
+		return event.WithCode(event.CodeUsage,
+			errors.New("the enrollment code is missing or malformed: copy the whole command from communitytokens.org"))
 	}
 	// A config.json that exists but cannot be read stops enroll before the code is redeemed: taking
 	// the flags' defaults in its place would turn off the producer controls it holds.
 	old, oldErr := LoadConfig(env.ConfigPath)
 	if oldErr != nil && !errors.Is(oldErr, ErrNotEnrolled) {
-		return fmt.Errorf("%w: fix the file and enroll again; it holds this computer's box token and producer controls", oldErr)
+		return event.WithCode(event.CodeConfigInvalid,
+			fmt.Errorf("%w: fix the file and enroll again; it holds this computer's box token and producer controls", oldErr))
 	}
 
 	info, models, err := detectEngine(ctx, env, model)
@@ -748,10 +768,11 @@ func Enroll(ctx context.Context, env Env, code, server, model string) error {
 		return err
 	}
 	if err := checkEngineURL(info.BaseURL); err != nil {
-		return err
+		return event.WithCode(event.CodeEngineAddress, err)
 	}
 	if len(models) == 0 {
-		return fmt.Errorf("%s has no models: pull one first, for example: ollama pull qwen2.5:0.5b", info.Name)
+		return event.WithCode(event.CodeModelUnavailable,
+			fmt.Errorf("%s has no models: pull one first, for example: ollama pull qwen2.5:0.5b", info.Name))
 	}
 	hwInfo, err := env.Hardware(ctx)
 	if err != nil {
@@ -772,7 +793,7 @@ func Enroll(ctx context.Context, env Env, code, server, model string) error {
 	}
 	chosen, err := chooseModels(env, info, models, model)
 	if err != nil {
-		return err
+		return event.WithCode(event.CodeModelUnavailable, err)
 	}
 	client := engineClient(env.EngineKey)
 	for i := range chosen {
@@ -818,21 +839,20 @@ func Enroll(ctx context.Context, env Env, code, server, model string) error {
 	}
 	status, resp, err := env.call(ctx, http.MethodPost, server+"/api/enroll/redeem", body, nil)
 	if err != nil {
-		return fmt.Errorf("reaching %s: %w", server, err)
+		return event.WithCode(event.CodeGatewayUnreachable, fmt.Errorf("reaching %s: %w", server, err))
 	}
 	if status != http.StatusOK {
-		return apiError(status, resp)
+		return event.WithCode(event.CodeGatewayRefused, apiError(status, resp))
 	}
 	var rd struct {
 		RedeemSecret string `json:"redeem_secret"`
 		ConfirmCode  string `json:"confirm_code"`
 	}
 	if json.Unmarshal(resp, &rd) != nil || rd.RedeemSecret == "" || rd.ConfirmCode == "" {
-		return errors.New("the gateway's answer to the code lacks a secret or a confirmation code")
+		return event.WithCode(event.CodeGatewayRefused, errors.New("the gateway's answer to the code lacks a secret or a confirmation code"))
 	}
-	env.printf("\nConfirmation code: %s\n", formatConfirm(rd.ConfirmCode))
-	env.printf("Type it on the page and press Confirm.\n")
-	env.printf("Waiting for Confirm on the page (up to 10 minutes).\n")
+	env.report(&event.Confirm{ConfirmCode: formatConfirm(rd.ConfirmCode),
+		ExpiresAt: env.Now().Add(enrollWait).UTC().Format(event.TimeFormat)})
 
 	box, token, err := pollToken(ctx, env, server, code, rd.RedeemSecret)
 	if err != nil {
@@ -846,17 +866,11 @@ func Enroll(ctx context.Context, env Env, code, server, model string) error {
 	if err := SaveConfig(env.ConfigPath, cfg); err != nil {
 		return fmt.Errorf("saving %s: %w", env.ConfigPath, err)
 	}
-	env.printf("\nEnrolled %s.\n", box)
-	env.printf("API: %s\n", apiAddress(server, box))
-	env.printf("Card: %s/#%s\n", server, box)
+	enrolled := &event.Enrolled{Box: box, Server: server, API: apiAddress(server, box), Config: env.ConfigPath}
 	if env.NoSaveToken {
-		env.printf("Saved the configuration in %s without the box token\n", env.ConfigPath)
-		env.printf("%s%s\n", TokenLinePrefix, token)
-		env.printf("Serve it with: ct-agent run --token-stdin, with the box token on standard input\n")
-		return nil
+		enrolled.BoxToken = token // printed once, for the supervisor to keep (ADR 0021)
 	}
-	env.printf("Saved the box token in %s\n", env.ConfigPath)
-	env.printf("Serve it with: ct-agent run\n")
+	env.report(enrolled)
 	return nil
 }
 
@@ -873,17 +887,18 @@ func Configure(ctx context.Context, env Env, model string) error {
 		return err
 	}
 	if cfg.Box == "" || (cfg.Token == "" && !cfg.TokenFromSupervisor) || cfg.Server == "" {
-		return fmt.Errorf("%s lacks a box, token or server: enroll again from communitytokens.org", env.ConfigPath)
+		return event.WithCode(event.CodeConfigInvalid,
+			fmt.Errorf("%s lacks a box, token or server: enroll again from communitytokens.org", env.ConfigPath))
 	}
 	info, models, err := detectEngine(ctx, env, model)
 	if err != nil {
 		return err
 	}
 	if err := checkEngineURL(info.BaseURL); err != nil {
-		return err
+		return event.WithCode(event.CodeEngineAddress, err)
 	}
 	if len(models) == 0 {
-		return fmt.Errorf("%s has no models: load or pull one first", info.Name)
+		return event.WithCode(event.CodeModelUnavailable, fmt.Errorf("%s has no models: load or pull one first", info.Name))
 	}
 	hwInfo, err := env.Hardware(ctx)
 	if err != nil {
@@ -905,7 +920,7 @@ func Configure(ctx context.Context, env Env, model string) error {
 	}
 	chosen, err := chooseModels(env, info, models, model)
 	if err != nil {
-		return err
+		return event.WithCode(event.CodeModelUnavailable, err)
 	}
 	for _, shared := range chosen {
 		if c := contextText(shared); c != "" {
@@ -929,8 +944,7 @@ func Configure(ctx context.Context, env Env, model string) error {
 	if err := SaveConfig(env.ConfigPath, cfg); err != nil {
 		return fmt.Errorf("saving %s: %w", env.ConfigPath, err)
 	}
-	env.printf("Updated %s.\n", env.ConfigPath)
-	env.printf("Start or restart ct-agent run to publish the updated card.\n")
+	env.report(&event.Configured{Box: cfg.Box, Config: env.ConfigPath})
 	return nil
 }
 
@@ -946,7 +960,7 @@ func pollToken(ctx context.Context, env Env, server, code, redeem string) (box, 
 		status, body, err := env.call(ctx, http.MethodGet, u, nil, hdr)
 		switch {
 		case ctx.Err() != nil:
-			return "", "", errors.New("enrollment stopped before Confirm")
+			return "", "", event.WithCode(event.CodeStopped, errors.New("enrollment stopped before Confirm"))
 		case err != nil:
 			if !warned {
 				env.printf("Cannot reach %s (%v); trying again.\n", server, err)
@@ -958,18 +972,18 @@ func pollToken(ctx context.Context, env Env, server, code, redeem string) (box, 
 				Token string `json:"token"`
 			}
 			if json.Unmarshal(body, &tk) != nil || tk.Box == "" || tk.Token == "" {
-				return "", "", errors.New("the gateway's answer lacks the box token")
+				return "", "", event.WithCode(event.CodeGatewayRefused, errors.New("the gateway's answer lacks the box token"))
 			}
 			return tk.Box, tk.Token, nil
 		case status == http.StatusAccepted:
 		default:
-			return "", "", apiError(status, body)
+			return "", "", event.WithCode(event.CodeGatewayRefused, apiError(status, body))
 		}
 		if !env.Now().Before(deadline) {
-			return "", "", errors.New("no Confirm within 10 minutes: start again on communitytokens.org")
+			return "", "", event.WithCode(event.CodeConfirmTimeout, errors.New("no Confirm within 10 minutes: start again on communitytokens.org"))
 		}
 		if err := env.Sleep(ctx, env.PollEvery); err != nil {
-			return "", "", errors.New("enrollment stopped before Confirm")
+			return "", "", event.WithCode(event.CodeStopped, errors.New("enrollment stopped before Confirm"))
 		}
 	}
 }
@@ -1070,7 +1084,9 @@ var errStopped = errors.New("stopped")
 // when ctx ends, and an error when another run holds the configuration, the configuration or
 // engine is unusable, or the gateway refuses the box token and the configuration holds no new one.
 // A box token in env.Token, from the supervisor, takes the place of the saved one; a refusal of it
-// ends run at once, since the file holds no token the supervisor chose (ADR 0021).
+// ends run at once, since the file holds no token the supervisor chose (ADR 0021). When env.Drain
+// closes, run lets the calls in flight finish, answers new calls with 503, and then returns nil as
+// it does when ctx ends; the end of ctx during a drain stops the calls in flight at once.
 func Run(ctx context.Context, env Env) error {
 	env, err := env.withDefaults()
 	if err != nil {
@@ -1082,13 +1098,14 @@ func Run(ctx context.Context, env Env) error {
 	}
 	server, err := checkServer(cfg.Server)
 	if err != nil {
-		return fmt.Errorf("%s: %w", env.ConfigPath, err)
+		return event.WithCode(event.CodeConfigInvalid, fmt.Errorf("%s: %w", env.ConfigPath, err))
 	}
 	if err := checkEngineURL(cfg.EngineBaseURL); err != nil {
-		return err
+		return event.WithCode(event.CodeEngineAddress, err)
 	}
 	if cfg.Box == "" || len(cfg.Models) == 0 {
-		return fmt.Errorf("%s lacks a box or model: enroll again from communitytokens.org", env.ConfigPath)
+		return event.WithCode(event.CodeConfigInvalid,
+			fmt.Errorf("%s lacks a box or model: enroll again from communitytokens.org", env.ConfigPath))
 	}
 	supervised := env.Token != ""
 	switch {
@@ -1096,11 +1113,11 @@ func Run(ctx context.Context, env Env) error {
 		cfg.Token = env.Token
 	case cfg.Token != "":
 	case cfg.TokenFromSupervisor:
-		return fmt.Errorf("%s holds no box token: this computer was enrolled with --no-save-token, so pass the token "+
-			"to ct-agent run with %s", env.ConfigPath, supervisorFlags)
+		return event.WithCode(event.CodeConfigInvalid, fmt.Errorf("%s holds no box token: this computer was enrolled with "+
+			"--no-save-token, so pass the token to ct-agent run with %s", env.ConfigPath, supervisorFlags))
 	default:
-		return fmt.Errorf("%s holds no box token: pass it to ct-agent run with %s, or enroll again from communitytokens.org",
-			env.ConfigPath, supervisorFlags)
+		return event.WithCode(event.CodeConfigInvalid, fmt.Errorf("%s holds no box token: pass it to ct-agent run with %s, "+
+			"or enroll again from communitytokens.org", env.ConfigPath, supervisorFlags))
 	}
 	// One run per configuration: two on one box token take turns replacing each other's
 	// connection, and every call in flight fails with "box went offline". The lock file names the
@@ -1113,7 +1130,22 @@ func Run(ctx context.Context, env Env) error {
 		return fmt.Errorf("locking %s.lock: %w", env.ConfigPath, err)
 	}
 	defer release()
-	r := &runner{env: env, cfg: cfg, server: server, supervised: supervised}
+	// From here ctx ends at a drain as well as at a stop, so each wait and dial of run ends then.
+	// The calls in flight end at aborted, which a stop alone closes, and so a drain lets them finish.
+	aborted := ctx.Done()
+	ctx, endWaits := context.WithCancel(ctx)
+	defer endWaits()
+	if env.Drain != nil {
+		go func() {
+			select {
+			case <-env.Drain:
+				endWaits()
+			case <-ctx.Done():
+			}
+		}()
+	}
+	r := &runner{env: env, cfg: cfg, server: server, supervised: supervised, aborted: aborted}
+	r.report(&event.Starting{Box: cfg.Box, Server: server, AgentVersion: Version})
 	if err := r.prepare(ctx); err != nil {
 		return err
 	}
@@ -1141,15 +1173,14 @@ func lockedOut(env Env, cfg Config, holder string) error {
 	}
 	switch {
 	case len(f) == 2 && f[1] == cfg.Box:
-		env.printf("%s is already serving %s from %s and takes any new enrollment saved there, so this run ends here\n",
-			who, cfg.Box, env.ConfigPath)
+		env.report(&event.Stopped{Box: cfg.Box, Reason: event.ReasonAlreadyServing, Holder: who, Config: env.ConfigPath})
 		return nil
 	case len(f) == 2 && validBox(f[1]):
-		return fmt.Errorf("%s is serving %s from %s, which now names %s: stop it, then run ct-agent run again",
-			who, f[1], env.ConfigPath, cfg.Box)
+		return event.WithCode(event.CodeLocked, fmt.Errorf("%s is serving %s from %s, which now names %s: stop it, then run "+
+			"ct-agent run again", who, f[1], env.ConfigPath, cfg.Box))
 	}
-	return fmt.Errorf("%s is already serving %s from %s: stop it first, since two runs on one box token knock each other offline",
-		who, cfg.Box, env.ConfigPath)
+	return event.WithCode(event.CodeLocked, fmt.Errorf("%s is already serving %s from %s: stop it first, since two runs on "+
+		"one box token knock each other offline", who, cfg.Box, env.ConfigPath))
 }
 
 // validBox reports whether s has a box name's characters, as the gateway names boxes: lowercase
@@ -1168,7 +1199,7 @@ func (r *runner) prepare(ctx context.Context) error {
 	base := strings.TrimSuffix(cfg.EngineBaseURL, "/")
 	info, models, err := engine.DetectAt(engine.WithKey(ctx, env.EngineKey), base)
 	if err != nil {
-		return fmt.Errorf("%w: start the engine and run ct-agent run again", err)
+		return event.WithCode(event.CodeEngineUnavailable, fmt.Errorf("%w: start the engine and run ct-agent run again", err))
 	}
 	info.BaseURL = base
 	client := engineClient(env.EngineKey)
@@ -1188,7 +1219,8 @@ func (r *runner) prepare(ctx context.Context) error {
 		shared = append(shared, m)
 	}
 	if len(shared) == 0 {
-		return fmt.Errorf("%s at %s has none of the shared models (%s)", info.Name, base, strings.Join(cfg.Models, ", "))
+		return event.WithCode(event.CodeModelUnavailable,
+			fmt.Errorf("%s at %s has none of the shared models (%s)", info.Name, base, strings.Join(cfg.Models, ", ")))
 	}
 	hwInfo, err := env.Hardware(ctx)
 	if err != nil {
@@ -1264,7 +1296,15 @@ func (r *runner) prepare(ctx context.Context) error {
 	caps := filterCapabilities(engine.ProbeCapabilities(ctx, client, info), allowEndpoints)
 	r.card = proto.Card{Hostname: env.Hostname(), Hardware: hwInfo, Engine: info, Models: shared, AgentVersion: Version,
 		Slots: env.Slots, Capabilities: caps, AllowTools: allowTools, VouchedOnly: vouchedOnly}
+	r.engineDown.Store(false)
+	r.report(engineDetected(r.card))
 	return nil
+}
+
+// engineDetected is the engine_detected report for card.
+func engineDetected(card proto.Card) *event.EngineDetected {
+	return &event.EngineDetected{Engine: event.Engine{Name: card.Engine.Name, Version: card.Engine.Version, URL: card.Engine.BaseURL},
+		Models: modelNames(card.Models), Capabilities: card.Capabilities}
 }
 
 // nativeChat asks the engine whether it serves Ollama's native chat, once more after a second when
@@ -1301,6 +1341,13 @@ type runner struct {
 	// supervised: the box token came from the supervisor (Env.Token). A refusal of it ends run,
 	// since the configuration holds no token to take in its place.
 	supervised bool
+	// aborted closes when run's own context ends, a stop: the calls in flight end then. The
+	// context the rest of run takes ends at a drain too (Run).
+	aborted <-chan struct{}
+	// stopping records that shutting_down went out: serve sets it, and loop reads it after serve
+	// returned.
+	stopping   bool
+	engineDown atomic.Bool // a call found the engine gone, and none has reached it since
 }
 
 // say prints one timestamped status line.
@@ -1308,13 +1355,50 @@ func (r *runner) say(format string, args ...any) {
 	r.env.printf("%s %s\n", r.env.Now().Format("15:04:05"), fmt.Sprintf(format, args...))
 }
 
+// report writes ev once: as its JSON line when Events reads them, and otherwise as its human
+// text, each line timestamped as say does.
+func (r *runner) report(ev event.Event) {
+	if r.env.Events != nil {
+		_ = r.env.Events.Write(ev)
+		return
+	}
+	if text := ev.Text(); text != "" {
+		for _, line := range strings.Split(text, "\n") {
+			r.say("%s", line)
+		}
+	}
+}
+
+// stoppedAtOnce reports whether a stop, which ends the calls in flight, came.
+func (r *runner) stoppedAtOnce() bool {
+	select {
+	case <-r.aborted:
+		return true
+	default:
+		return false
+	}
+}
+
+// stopped reports the end of run after a stop or a drain, a clean exit: shutting_down, unless
+// serve reported it, then stopped.
+func (r *runner) stopped() error {
+	mode, why := event.ModeDrain, event.ReasonDrained
+	if r.stoppedAtOnce() {
+		mode, why = event.ModeAbort, event.ReasonStopped
+	}
+	if !r.stopping {
+		r.report(&event.ShuttingDown{Mode: mode})
+	}
+	r.report(&event.Stopped{Box: r.cfg.Box, Reason: why})
+	return nil
+}
+
 func (r *runner) loop(ctx context.Context) error {
 	var delay time.Duration
 	for {
 		welcomedAt, err := r.session(ctx)
 		if ctx.Err() != nil {
-			r.say("stopped: %s is offline", r.cfg.Box)
-			return nil //nolint:nilerr // a stop (ctx ended) is a clean exit
+			return r.stopped() // a stop or a drain (ctx ended) is a clean exit
 		}
 		var fatal *fatalError
 		if errors.As(err, &fatal) {
@@ -1322,36 +1406,31 @@ func (r *runner) loop(ctx context.Context) error {
 		}
 		refused := errors.Is(err, errTokenRefused)
 		if refused && r.supervised { // the configuration holds no token to read in its place
-			return &fatalError{"the gateway refused the box token from the supervisor for " + r.cfg.Box +
-				": enroll again, then restart ct-agent run with the new token"}
+			return event.WithCode(event.CodeTokenRefused, &fatalError{"the gateway refused the box token from the supervisor for " +
+				r.cfg.Box + ": enroll again, then restart ct-agent run with the new token"})
 		}
-		what := "could not connect"
-		if !welcomedAt.IsZero() {
-			what = "disconnected"
-			// Only a connection that lasted resets the delays: one replaced right after welcome,
-			// by another agent on the same token, say, keeps them growing.
-			if r.env.Now().Sub(welcomedAt) >= stableAfter {
-				delay = 0
-			}
+		// Only a connection that lasted resets the delays: one replaced right after welcome, by
+		// another agent on the same token, say, keeps them growing.
+		if !welcomedAt.IsZero() && r.env.Now().Sub(welcomedAt) >= stableAfter {
+			delay = 0
 		}
 		if delay == 0 {
 			delay = time.Second
 		} else {
 			delay = min(2*delay, maxBackoff)
 		}
+		why := reason(err)
 		if refused {
-			r.say("the gateway refused the box token for %s; reading %s again in %s", r.cfg.Box, r.env.ConfigPath, delay)
-		} else {
-			r.say("%s (%s); reconnecting in %s", what, reason(err), delay)
+			why = "the gateway refused the box token"
 		}
+		r.report(&event.Disconnected{Reason: why, WasConnected: !welcomedAt.IsZero(), TokenRefused: refused,
+			RetryInMS: delay.Milliseconds(), Box: r.cfg.Box, Config: r.env.ConfigPath})
 		if err := r.env.Sleep(ctx, delay); err != nil || ctx.Err() != nil {
-			r.say("stopped: %s is offline", r.cfg.Box)
-			return nil //nolint:nilerr // a stop during the wait is a clean exit
+			return r.stopped() // a stop or a drain during the wait is a clean exit
 		}
 		if refused {
 			if err := r.reload(ctx); errors.Is(err, errStopped) {
-				r.say("stopped: %s is offline", r.cfg.Box)
-				return nil
+				return r.stopped()
 			} else if err != nil {
 				return err
 			}
@@ -1382,28 +1461,29 @@ func (r *runner) reload(ctx context.Context) error {
 		}
 		cfg, err = LoadConfig(r.env.ConfigPath)
 	}
+	refused := func(why string) error { return event.WithCode(event.CodeTokenRefused, &fatalError{gone + ": " + why}) }
 	switch {
 	case err != nil:
-		return &fatalError{gone + ": " + err.Error()}
+		return refused(err.Error())
 	case cfg.Token == "" || cfg.Token == r.cfg.Token:
-		return &fatalError{gone + ": the box was enrolled again or its name released; enroll again from communitytokens.org"}
+		return refused("the box was enrolled again or its name released; enroll again from communitytokens.org")
 	case cfg.Server != r.cfg.Server || cfg.Box != r.cfg.Box:
-		return &fatalError{gone + ": " + r.env.ConfigPath + " now names another box or server; start ct-agent run again"}
+		return refused(r.env.ConfigPath + " now names another box or server; start ct-agent run again")
 	case len(cfg.Models) == 0:
-		return &fatalError{gone + ": " + r.env.ConfigPath + " shares no model; enroll again from communitytokens.org"}
+		return refused(r.env.ConfigPath + " shares no model; enroll again from communitytokens.org")
 	}
 	if cfg.EngineBaseURL == r.cfg.EngineBaseURL && slices.Equal(cfg.Models, r.cfg.Models) {
 		r.cfg.Token = cfg.Token
 		return nil
 	}
 	if err := checkEngineURL(cfg.EngineBaseURL); err != nil {
-		return &fatalError{r.env.ConfigPath + ": " + err.Error()}
+		return event.WithCode(event.CodeEngineAddress, &fatalError{r.env.ConfigPath + ": " + err.Error()})
 	}
 	r.say("%s holds a new enrollment for %s, sharing %s; reading the engine again", r.env.ConfigPath, cfg.Box,
 		strings.Join(cfg.Models, ", "))
 	r.cfg = cfg
 	if err := r.prepare(ctx); err != nil {
-		return &fatalError{"the new enrollment in " + r.env.ConfigPath + ": " + err.Error()}
+		return event.WithCode(event.Code(err), &fatalError{"the new enrollment in " + r.env.ConfigPath + ": " + err.Error()})
 	}
 	return nil
 }
@@ -1441,7 +1521,7 @@ func (r *runner) session(ctx context.Context) (time.Time, error) {
 			case http.StatusUnauthorized:
 				return never, errTokenRefused // loop reads the configuration once more before it gives up
 			case http.StatusForbidden:
-				return never, &fatalError{"the operator has disabled " + r.cfg.Box}
+				return never, event.WithCode(event.CodeBoxDisabled, &fatalError{"the operator has disabled " + r.cfg.Box})
 			}
 			return never, fmt.Errorf("the gateway answered %d", resp.StatusCode)
 		}
@@ -1464,16 +1544,19 @@ func (r *runner) session(ctx context.Context) (time.Time, error) {
 		return never, fmt.Errorf("the gateway answered hello with %q", w.T)
 	}
 	welcomedAt := r.env.Now()
-	r.say("connected: %s is online at %s, sharing %s", r.cfg.Box, apiAddress(r.server, r.cfg.Box),
-		strings.Join(modelNames(r.card.Models), ", "))
+	r.report(&event.Connected{Box: r.cfg.Box, API: apiAddress(r.server, r.cfg.Box), Models: modelNames(r.card.Models)})
 	return welcomedAt, r.serve(ctx, ws, codec)
 }
 
 // serve reads the gateway's frames until the connection ends or ctx does: it answers pings, relays
 // each req in its own goroutine and aborts one on cancel. It pings every PingEvery and closes the
 // connection after Silence with no frame. Beside them, warm preloads the first shared model,
-// reports the loaded models and keeps the preloaded one loaded while idle (warm.go). When it returns, every engine call it started has been
-// aborted and has returned, so nothing keeps generating on this computer.
+// reports the loaded models and keeps the preloaded one loaded while idle (warm.go). When it returns, every engine call it started has
+// ended or been aborted, and has returned, so nothing keeps generating on this computer.
+//
+// A drain (ctx ends while r.aborted stays open) answers each new req with 503 and closes the connection
+// once the calls in flight end. The gateway's own limits end a call that runs long, with a cancel
+// frame, so a drain waits no longer than the gateway would; r.aborted stops it at once.
 func (r *runner) serve(ctx context.Context, ws *websocket.Conn, codec *proto.Codec) error {
 	// Frames and reads take ctx's values without its cancellation: a stop closes the websocket
 	// cleanly (below), which ends the read, and an interrupted write would close it at once.
@@ -1483,11 +1566,22 @@ func (r *runner) serve(ctx context.Context, ws *websocket.Conn, codec *proto.Cod
 		defer cancel()
 		return codec.Send(c, f)
 	}
-	reqCtx, cancelReqs := context.WithCancel(ctx) // the producer's Ctrl-C aborts engine calls too
+	// The engine calls take ctx's values, and end when r.aborted closes: a stop aborts them too,
+	// and a drain, which ends ctx alone, lets them finish.
+	reqCtx, cancelReqs := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancelReqs()
+	go func() {
+		select {
+		case <-r.aborted:
+			cancelReqs()
+		case <-reqCtx.Done():
+		}
+	}()
 	var (
 		mu       sync.Mutex
 		inflight = map[uint64]context.CancelFunc{}
+		draining bool          // under mu: new calls get 503
+		idle     chan struct{} // under mu: during a drain, closed when the last call in flight ends
 		reqs, bg sync.WaitGroup
 		lastSeen atomic.Int64
 		pongBusy atomic.Bool
@@ -1524,10 +1618,33 @@ func (r *runner) serve(ctx context.Context, ws *websocket.Conn, codec *proto.Cod
 	go func() { // the producer stops the agent: close cleanly, so the box shows offline at once
 		defer bg.Done()
 		select {
-		case <-ctx.Done():
-			_ = ws.Close(websocket.StatusNormalClosure, "ct-agent stopped")
+		case <-ctx.Done(): // a stop or a drain
 		case <-stop:
+			return
 		}
+		mu.Lock()
+		n := len(inflight)
+		if !r.stoppedAtOnce() { // a drain: the calls in flight finish first
+			draining, idle = true, make(chan struct{})
+			if n == 0 {
+				close(idle)
+			}
+		}
+		wait := idle
+		mu.Unlock()
+		r.stopping = true
+		if wait == nil {
+			r.report(&event.ShuttingDown{Mode: event.ModeAbort, InFlight: n})
+		} else {
+			r.report(&event.ShuttingDown{Mode: event.ModeDrain, InFlight: n})
+			select {
+			case <-wait:
+			case <-r.aborted:
+			case <-stop: // the connection ended first
+				return
+			}
+		}
+		_ = ws.Close(websocket.StatusNormalClosure, "ct-agent stopped")
 	}()
 
 	var err error
@@ -1549,8 +1666,19 @@ func (r *runner) serve(ctx context.Context, ws *websocket.Conn, codec *proto.Cod
 			}
 		case "req":
 			rc, cancel := context.WithCancel(reqCtx)
-			rc, sendTimed := timed(rc, send) // the end frame carries the engine's timing (timing.go)
+			rc, sendTimed, rec := timed(rc, send) // the end frame carries the engine's timing (timing.go)
 			mu.Lock()
+			if draining {
+				mu.Unlock()
+				cancel()
+				reqs.Add(1)
+				go func() {
+					defer reqs.Done()
+					reply(sendTimed, f.ID, http.StatusServiceUnavailable, "box is shutting down")
+					r.callEnded(rec, f.Path)
+				}()
+				continue
+			}
 			if old := inflight[f.ID]; old != nil {
 				old() // an id reused while its request runs: the older one stops
 			}
@@ -1561,8 +1689,13 @@ func (r *runner) serve(ctx context.Context, ws *websocket.Conn, codec *proto.Cod
 				defer reqs.Done()
 				r.relay.serve(rc, sendTimed, f)
 				cancel()
+				r.callEnded(rec, f.Path)
 				mu.Lock()
 				delete(inflight, f.ID)
+				if idle != nil && len(inflight) == 0 {
+					close(idle)
+					idle = nil
+				}
 				mu.Unlock()
 				select {
 				case poke <- struct{}{}:
@@ -1583,6 +1716,18 @@ func (r *runner) serve(ctx context.Context, ws *websocket.Conn, codec *proto.Cod
 	close(stop)
 	bg.Wait()
 	return err
+}
+
+// callEnded reports the end of one relayed call, and engine_lost or engine_detected when the call
+// found the engine gone, or back after it was gone.
+func (r *runner) callEnded(rec *callRecord, endpoint string) {
+	r.report(rec.call(endpoint))
+	switch {
+	case rec.lostEngine() && r.engineDown.CompareAndSwap(false, true):
+		r.report(&event.EngineLost{EngineURL: r.card.Engine.BaseURL, Reason: "a call could not reach the engine"})
+	case rec.reachedEngine() && r.engineDown.CompareAndSwap(true, false):
+		r.report(engineDetected(r.card))
+	}
 }
 
 // relay answers the gateway's requests from the engine at base, for the shared models only.
@@ -1812,7 +1957,7 @@ func (rl *relay) fail(ctx context.Context, send func(proto.Frame) error, id uint
 
 // checkSharedJSON verifies a JSON request body names a single shared model and returns both the
 // parsed object and model name. On failure it writes the 400 error reply and returns ok=false.
-func (rl *relay) checkSharedJSON(send func(proto.Frame) error, req proto.Frame) (map[string]json.RawMessage, string, bool) {
+func (rl *relay) checkSharedJSON(ctx context.Context, send func(proto.Frame) error, req proto.Frame) (map[string]json.RawMessage, string, bool) {
 	var body map[string]json.RawMessage
 	if err := json.Unmarshal(req.Body, &body); err != nil || body == nil {
 		reply(send, req.ID, http.StatusBadRequest, "request body must be a JSON object")
@@ -1830,6 +1975,7 @@ func (rl *relay) checkSharedJSON(send func(proto.Frame) error, req proto.Frame) 
 		reply(send, req.ID, http.StatusBadRequest, "model is required")
 		return nil, "", false
 	}
+	callOf(ctx).setModel(model)
 	if !rl.shared[model] {
 		rl.say("refused a call for %q: not shared", model)
 		reply(send, req.ID, http.StatusBadRequest, "model not shared: "+model)
@@ -1841,7 +1987,7 @@ func (rl *relay) checkSharedJSON(send func(proto.Frame) error, req proto.Frame) 
 // chat relays POST /v1/chat/completions to the engine for a shared model and streams the answer
 // back as it comes. It prints the model and, when done, the engine's token counts; never text.
 func (rl *relay) chat(ctx context.Context, send func(proto.Frame) error, req proto.Frame) {
-	body, model, ok := rl.checkSharedJSON(send, req)
+	body, model, ok := rl.checkSharedJSON(ctx, send, req)
 	if !ok {
 		return
 	}
@@ -1866,7 +2012,7 @@ func (rl *relay) chat(ctx context.Context, send func(proto.Frame) error, req pro
 
 // jsonPost relays POST /v1/images/generations and POST /v1/audio/speech for a shared model.
 func (rl *relay) jsonPost(ctx context.Context, send func(proto.Frame) error, req proto.Frame) {
-	_, model, ok := rl.checkSharedJSON(send, req)
+	_, model, ok := rl.checkSharedJSON(ctx, send, req)
 	if !ok {
 		return
 	}
@@ -1888,6 +2034,7 @@ func (rl *relay) transcription(ctx context.Context, send func(proto.Frame) error
 		reply(send, req.ID, http.StatusBadRequest, err.Error())
 		return
 	}
+	callOf(ctx).setModel(model)
 	if !rl.shared[model] {
 		rl.say("refused a call for %q: not shared", model)
 		reply(send, req.ID, http.StatusBadRequest, "model not shared: "+model)
@@ -1962,6 +2109,9 @@ func (rl *relay) forwardMethod(ctx context.Context, send func(proto.Frame) error
 		return
 	}
 	m.finish()
+	if m.have {
+		callOf(ctx).setTokens(m.prompt, m.completion)
+	}
 	rl.say("request %d done: %d%s, %.1f s", n, resp.StatusCode, m.tokens(), time.Since(start).Seconds())
 	if due {
 		rl.refresh(ctx, keep)

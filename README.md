@@ -91,7 +91,7 @@ flowchart LR
       <strong>Share a dedicated box</strong><br><br>
       Run Ollama, LM Studio, vLLM, Whisper, Kokoro or a video rig on loopback, then enrol at <a href="https://communitytokens.org/#share-your-computer">Share your computer</a>.<br><br>
       Outbound WSS only. Change models or media ports later with <code>ct-agent configure</code>.<br><br>
-      An app that supervises <code>ct-agent</code> can keep the box token in its own keyring with <code>enroll --no-save-token</code> and <code>run --token-stdin</code> (<a href="docs/adr/0021-supervisor-held-box-token.md">ADR 0021</a>).
+      An app that supervises <code>ct-agent</code> can keep the box token in its own keyring with <code>enroll --no-save-token</code> and <code>run --token-stdin</code> (<a href="docs/adr/0021-supervisor-held-box-token.md">ADR 0021</a>), and read JSON lines with <code>--json</code> and <code>run --events json</code> (<a href="docs/adr/0038-ct-agent-reports-in-json-lines-and-drains-on-sigterm.md">ADR 0038</a>).
     </td>
     <td align="center" width="33%" valign="top">
       <img src="web/img/critter.png" width="76" alt="BrowserNode Critter"><br>

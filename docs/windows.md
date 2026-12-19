@@ -18,4 +18,4 @@ Move-Item -Force "$dir\$file.download" "$dir\ct-agent.exe"
 & "$dir\ct-agent.exe" run
 ```
 
-To serve again later, run `~\.communitytokens\bin\ct-agent.exe run`. Ctrl-C or Ctrl-Break stops it. An app that supervises `ct-agent` on Windows passes inherited handle values to `--token-fd` and `--engine-key-fd`, and stops it with Ctrl-Break; [docs/architecture/3-components-agent.md](architecture/3-components-agent.md#on-windows) has the details.
+To serve again later, run `~\.communitytokens\bin\ct-agent.exe run`. Ctrl-C stops it at once, and Ctrl-Break lets the calls in flight finish first. An app that supervises `ct-agent` on Windows passes inherited handle values to `--token-fd` and `--engine-key-fd`, and drains it with Ctrl-Break; [docs/architecture/3-components-agent.md](architecture/3-components-agent.md#on-windows) has the details.

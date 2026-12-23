@@ -16,7 +16,8 @@ import (
 )
 
 // listEngine is an OpenAI-compatible engine whose model list a test changes, as a model manager
-// that loads and unloads models does. A chat whose message is "hold" waits for release.
+// that loads and unloads models does. A chat whose message is "hold" waits for release. While
+// gone, it closes every connection unanswered, as a stopped engine's port does.
 type listEngine struct {
 	srv     *httptest.Server
 	mu      sync.Mutex
@@ -25,6 +26,7 @@ type listEngine struct {
 	release chan struct{}
 	lists   atomic.Int32 // model list reads so far
 	down    atomic.Bool  // the model list answers 503
+	gone    atomic.Bool  // every request finds the connection closed
 	auths   []string     // every request's Authorization header, under mu
 }
 
@@ -34,6 +36,17 @@ func newListEngine(t *testing.T, models ...string) *listEngine {
 		e.mu.Lock()
 		e.auths = append(e.auths, r.Method+" "+r.URL.Path+": "+r.Header.Get("Authorization"))
 		e.mu.Unlock()
+		if e.gone.Load() {
+			if r.URL.Path == "/v1/models" {
+				defer e.lists.Add(1)
+			}
+			if hj, ok := w.(http.Hijacker); ok {
+				if conn, _, err := hj.Hijack(); err == nil {
+					_ = conn.Close()
+				}
+			}
+			return
+		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/models":
 			defer e.lists.Add(1)
@@ -286,5 +299,83 @@ func TestRescanSendsEngineKey(t *testing.T) {
 		if !strings.HasSuffix(a, ": Bearer "+testEngineKey) {
 			t.Errorf("engine request without the key: %s", a)
 		}
+	}
+}
+
+// TestRescanReportsModelsChanged: with --events json, each rescan that changes the shared models
+// writes models_changed with the models shared now, [] for none, in place of its human lines. A
+// rescan that changes nothing writes none.
+func TestRescanReportsModelsChanged(t *testing.T) {
+	eng, gw := newListEngine(t, "alpha", "beta"), newFakeGateway(t)
+	env, out, rescan, _ := rescanEnv(t, gw, eng, "alpha", "beta")
+	evs := withEvents(&env)
+	startRun(t, env)
+	c := gw.next(t)
+	waitType(t, evs, "connected", 1)
+	ticks(t, eng, rescan, 1)
+
+	for i, want := range [][]string{{"alpha"}, {}, {"alpha", "beta"}} {
+		eng.set(want...)
+		rescan <- time.Now()
+		if got := nextHello(t, c); !slices.Equal(got, want) {
+			t.Fatalf("change %d: card %v, want %v", i+1, got, want)
+		}
+		if mc := waitType(t, evs, "models_changed", i+1); !sameList(mc["models"], want...) {
+			t.Fatalf("change %d: models_changed %v, want models %v", i+1, mc, want)
+		}
+	}
+	ticks(t, eng, rescan, 2)
+	if got := ofType(t, evs, "models_changed"); len(got) != 3 {
+		t.Errorf("%d models_changed lines for 3 changes and 3 quiet ticks: %v", len(got), got)
+	}
+	for _, line := range []string{"is no longer served; withdrawn", "is served again; shared"} {
+		if strings.Contains(out.String(), line) {
+			t.Errorf("Out holds the human line %q as well as the JSON line:\n%s", line, out)
+		}
+	}
+}
+
+// TestRescanReportsEngineLost: a rescan that cannot reach the engine writes engine_lost once, over
+// several ticks and a call that finds it gone too, and the next rescan that reaches it writes
+// engine_detected with the models shared then. A model list the engine answers with an error, as
+// one that is loading does, comes from an engine that is up, so it writes neither.
+func TestRescanReportsEngineLost(t *testing.T) {
+	eng, gw := newListEngine(t, "alpha"), newFakeGateway(t)
+	env, _, rescan, _ := rescanEnv(t, gw, eng, "alpha", "beta")
+	evs := withEvents(&env)
+	startRun(t, env)
+	c := gw.next(t)
+	waitType(t, evs, "connected", 1)
+
+	eng.down.Store(true)
+	ticks(t, eng, rescan, 1)
+	if got := ofType(t, evs, "engine_lost"); len(got) != 0 {
+		t.Errorf("a model list answered 503 wrote engine_lost: %v", got)
+	}
+	eng.down.Store(false)
+	eng.gone.Store(true)
+	ticks(t, eng, rescan, 1)
+	lost := waitType(t, evs, "engine_lost", 1)
+	if lost["engine_url"] != eng.srv.URL || lost["reason"] != "a rescan could not reach the engine" {
+		t.Errorf("engine_lost %v", lost)
+	}
+	ticks(t, eng, rescan, 2)
+	if a := c.do(1, "POST", "/v1/chat/completions", chatJSON("alpha", "hi", false)); a.last.T != "error" {
+		t.Fatalf("chat with the engine gone: %+v", a)
+	}
+	waitType(t, evs, "call", 1)
+	if got := ofType(t, evs, "engine_lost"); len(got) != 1 {
+		t.Errorf("%d engine_lost lines for one outage: %v", len(got), got)
+	}
+
+	eng.gone.Store(false)
+	eng.set("alpha", "beta")
+	rescan <- time.Now()
+	back := waitType(t, evs, "engine_detected", 2)
+	if e, _ := back["engine"].(map[string]any); e["url"] != eng.srv.URL || !sameList(back["models"], "alpha", "beta") {
+		t.Errorf("engine_detected after engine_lost %v", back)
+	}
+	if got := ofType(t, evs, "engine_detected"); len(got) != 2 {
+		t.Errorf("%d engine_detected lines, want 2: %v", len(got), got)
 	}
 }

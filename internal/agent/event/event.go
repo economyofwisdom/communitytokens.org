@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -65,18 +66,25 @@ type Starting struct {
 }
 
 // EngineDetected: run read the engine and found shared models on it, at start or after a new
-// enrollment, or a call reached the engine again after EngineLost.
+// enrollment, or a call or a rescan reached the engine again after EngineLost.
 type EngineDetected struct {
 	Engine       Engine `json:"engine"`
 	Models       List   `json:"models"`       // the shared models the engine has
 	Capabilities List   `json:"capabilities"` // the endpoints the card offers
 }
 
-// EngineLost: a call could not reach the engine. Run writes it once, until a call reaches the
-// engine again.
+// EngineLost: a call, or a rescan of the engine's models, could not reach the engine. Run writes it
+// once, until a call or a rescan reaches the engine again.
 type EngineLost struct {
 	EngineURL string `json:"engine_url"`
 	Reason    string `json:"reason"`
+}
+
+// ModelsChanged: a rescan changed the shared models while run serves; the next hello carries them.
+// Models is the models shared now. Was, the models shared before, gives the human lines alone.
+type ModelsChanged struct {
+	Models List     `json:"models"`
+	Was    []string `json:"-"`
 }
 
 // Connected: the gateway welcomed the agent, and the box is online.
@@ -204,6 +212,7 @@ type Failure struct {
 func (*Starting) Type() string       { return "starting" }
 func (*EngineDetected) Type() string { return "engine_detected" }
 func (*EngineLost) Type() string     { return "engine_lost" }
+func (*ModelsChanged) Type() string  { return "models_changed" }
 func (*Connected) Type() string      { return "connected" }
 func (*Disconnected) Type() string   { return "disconnected" }
 func (*Call) Type() string           { return "call" }
@@ -220,6 +229,21 @@ func (*Starting) Text() string       { return "" }
 func (*EngineDetected) Text() string { return "" }
 func (*EngineLost) Text() string     { return "" }
 func (*Call) Text() string           { return "" }
+
+func (e *ModelsChanged) Text() string {
+	var lines []string
+	for _, m := range e.Was {
+		if !slices.Contains(e.Models, m) {
+			lines = append(lines, "rescan: "+m+" is no longer served; withdrawn")
+		}
+	}
+	for _, m := range e.Models {
+		if !slices.Contains(e.Was, m) {
+			lines = append(lines, "rescan: "+m+" is served again; shared")
+		}
+	}
+	return strings.Join(lines, "\n")
+}
 
 func (e *Connected) Text() string {
 	return fmt.Sprintf("connected: %s is online at %s, sharing %s. Press Ctrl-C or run ct-agent stop to stop sharing.",

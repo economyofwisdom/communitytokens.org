@@ -72,7 +72,7 @@ func (g *Gateway) updateBoxProfile(w http.ResponseWriter, r *http.Request) {
 	g.board.body = nil
 	g.board.mu.Unlock()
 
-	agg, err := g.cardAgg(sctx, b.Name)
+	agg, err := g.cardAgg(sctx, b)
 	if err != nil {
 		internalError(w, "card", err)
 		return

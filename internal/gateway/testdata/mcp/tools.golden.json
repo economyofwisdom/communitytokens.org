@@ -38,7 +38,7 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Get the full public card for one enrolled box by name, including models, context lengths, capabilities, queue state, badges, and usage totals.",
+    "description": "Get the full public card for one enrolled box by name, including hardware, models, context lengths, each model's median decode speed the gateway counted, capabilities, queue state, badges, and usage totals.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -76,7 +76,7 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "List enrolled community compute boxes with status, hardware, engine, shared models, capabilities (chat, images, speech, transcriptions, videos), allow_tools, vouched_only, vouches, and usage totals.",
+    "description": "List enrolled community compute boxes with status, hardware (GPU and its memory included), engine, shared models with each one's median decode speed the gateway counted, capabilities (chat, images, speech, transcriptions, videos), allow_tools, vouched_only, vouches, and usage totals.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {

@@ -566,7 +566,7 @@ type cardView struct {
 	Slots        int          `json:"slots"`        // requests the box serves at once; in_flight of slots are in use
 	Hardware     hardwareView `json:"hardware"`     // detected by the agent
 	Engine       engineView   `json:"engine"`       // detected by the agent
-	Models       []modelView  `json:"models"`       // detected from the engine
+	Models       []cardModel  `json:"models"`       // detected from the engine, each with its speed from the ledger
 	Capabilities []string     `json:"capabilities"` // OpenAI endpoints detected on the engine; empty from older agents
 	// AllowTools is the producer's opt-in for client-side tool calls, left out for agents before 0.1.8.
 	AllowTools       *bool         `json:"allow_tools,omitempty"`
@@ -666,6 +666,88 @@ type modelView struct {
 	Quantization  string `json:"quantization"`
 	ContextLength int    `json:"context_length"`
 	ContextLabel  string `json:"context_label"` // "served" or "model maximum"; empty from an agent older than 8b
+}
+
+// cardModel is a model on a card: what the engine reported, and the median decode speed the
+// gateway counted over the model's last speedCalls served calls on the box that carry one, with
+// the number of calls behind it. The speed is null below speedMinCalls calls.
+type cardModel struct {
+	modelView
+	MedianTokensPerSecond *float64 `json:"median_tokens_per_second"`
+	MedianCalls           int      `json:"median_calls"`
+}
+
+// The calls a model's speed is the median of: the newest speedCalls that carry a decode, and at
+// least speedMinCalls of them.
+const (
+	speedCalls    = 50
+	speedMinCalls = 5
+)
+
+// modelSpeed is a model's median decode speed in tokens a second, to one decimal and nil below
+// speedMinCalls calls, and the number of calls it is the median of.
+type modelSpeed struct {
+	median *float64
+	calls  int
+}
+
+// decodeRate is a call's decode speed: completion tokens over the milliseconds after the first
+// token, in tokens a second. ms is more than 0.
+func decodeRate(tokens, ms int) float64 { return float64(tokens) * 1000 / float64(ms) }
+
+// modelSpeeds is the speeds of the models on b's card, by model name, from the decodes of each
+// one's newest speedCalls calls (store.ModelDecodes). A test box's calls are test rows, which
+// count for nothing, so its models have none.
+func (g *Gateway) modelSpeeds(ctx context.Context, b store.Box) (map[string]modelSpeed, error) {
+	out := map[string]modelSpeed{}
+	if isTest(b.Name) || b.CardJSON == "" {
+		return out, nil
+	}
+	var c proto.Card
+	_ = json.Unmarshal([]byte(b.CardJSON), &c) // cardOf logs a card it cannot read, and shows its models as read
+	for _, m := range c.Models {
+		if _, done := out[m.Name]; done {
+			continue
+		}
+		ds, err := g.st.ModelDecodes(ctx, b.Name, m.Name, speedCalls)
+		if err != nil {
+			return nil, err
+		}
+		rates := make([]float64, 0, len(ds))
+		for _, d := range ds {
+			rates = append(rates, decodeRate(d.CompletionTokens, d.DecodeMS))
+		}
+		out[m.Name] = medianSpeed(rates)
+	}
+	return out, nil
+}
+
+// medianSpeed is the median of rates, which it sorts, as a modelSpeed.
+func medianSpeed(rates []float64) modelSpeed {
+	n := len(rates)
+	s := modelSpeed{calls: n}
+	if n < speedMinCalls {
+		return s
+	}
+	slices.Sort(rates)
+	m := rates[n/2]
+	if n%2 == 0 {
+		m = (rates[n/2-1] + rates[n/2]) / 2
+	}
+	m = store.RoundTenth(m)
+	s.median = &m
+	return s
+}
+
+// cardModelsOf is a card's models, each with its speed from speeds, by model name.
+func cardModelsOf(ms []proto.Model, speeds map[string]modelSpeed) []cardModel {
+	views := modelsOf(ms)
+	out := make([]cardModel, 0, len(views))
+	for _, v := range views {
+		sp := speeds[v.Name]
+		out = append(out, cardModel{modelView: v, MedianTokensPerSecond: sp.median, MedianCalls: sp.calls})
+	}
+	return out
 }
 
 // totalsView counts served requests (2xx rows), engine-reported tokens, media units (images,
@@ -868,7 +950,7 @@ func (g *Gateway) cards(ctx context.Context, keep func(store.Box) bool) ([]cardV
 	if err != nil {
 		return nil, err
 	}
-	aggs, err := g.cardAggsAll(ctx)
+	aggs, err := g.cardAggsAll(ctx, boxes)
 	if err != nil {
 		return nil, err
 	}
@@ -906,9 +988,9 @@ func (g *Gateway) listCards(w http.ResponseWriter, r *http.Request) {
 }
 
 // cardOf is b's card: what the producer declared and the agent detected, from b; the ledger
-// totals t, connection history cs and badge awards as; and from the hub, its status, its calls in
+// totals t, connection history cs, badge awards as and model speeds; and from the hub, its status, its calls in
 // flight and waiting, and when it was last seen.
-func (g *Gateway) cardOf(b store.Box, t store.Totals, cs store.ConnStats, as []store.Award) cardView {
+func (g *Gateway) cardOf(b store.Box, t store.Totals, cs store.ConnStats, as []store.Award, speeds map[string]modelSpeed) cardView {
 	var c proto.Card
 	if b.CardJSON != "" {
 		if err := json.Unmarshal([]byte(b.CardJSON), &c); err != nil {
@@ -920,7 +1002,7 @@ func (g *Gateway) cardOf(b store.Box, t store.Totals, cs store.ConnStats, as []s
 		DisplayName: b.DisplayName, Description: b.Description, Location: b.Location, Slots: g.hub.slotsFor(b.Name), Status: "offline",
 		HoursOnline: math.Round(cs.Online.Hours()*100) / 100, Queue: g.hub.Queue(b.Name),
 		InFlight: g.hub.running(b.Name), Hardware: hardwareOf(c.Hardware),
-		Engine: engineView{Name: c.Engine.Name}, Models: modelsOf(c.Models),
+		Engine: engineView{Name: c.Engine.Name}, Models: cardModelsOf(c.Models, speeds),
 		Capabilities: caps, AllowTools: allowToolsOf(c), VouchedOnly: c.VouchedOnly,
 		Usage: totalsOf(t), Badges: badgeViews(b.Name, as), ModalityStickers: stickerViews(caps), Test: isTest(b.Name)}
 	v.Usage.Box = ""
@@ -950,7 +1032,7 @@ func (g *Gateway) getCard(w http.ResponseWriter, r *http.Request) {
 		internalError(w, "card", err)
 		return
 	}
-	agg, err := g.cardAgg(sctx, b.Name)
+	agg, err := g.cardAgg(sctx, b)
 	if err != nil {
 		internalError(w, "card", err)
 		return
@@ -968,7 +1050,7 @@ func (g *Gateway) card(b store.Box, agg cardAgg) cardView {
 		seen := agg.seen
 		cs.Disconnected = &seen
 	}
-	v := g.cardOf(b, agg.totals, cs, agg.awards)
+	v := g.cardOf(b, agg.totals, cs, agg.awards, agg.speeds)
 	v.Vouches = agg.vouches
 	if g.hub.Online(b.Name) {
 		v.VouchedOnly = g.hub.vouchedOnly(b.Name)
@@ -977,11 +1059,11 @@ func (g *Gateway) card(b store.Box, agg cardAgg) cardView {
 }
 
 // cardAggCache holds the parts of a card read from whole tables: a box's ledger totals, its
-// connection history and its badges. Requests wait on mu while one reads, so a room of phones on
-// /messenger polling one box, or of dashboards polling the list, reads them once every 2 seconds.
-// One box's are read alone for /api/boxes/{name}; entries older than that are dropped at each
-// read, so the map holds only boxes asked for in the last 2 seconds. Every box's are read together
-// for /api/boxes.
+// connection history, its badges and its model speeds. Requests wait on mu while one reads, so a
+// room of phones on /messenger polling one box, or of dashboards polling the list, reads them once
+// every 2 seconds. One box's are read alone for /api/boxes/{name}; entries older than that are
+// dropped at each read, so the map holds only boxes asked for in the last 2 seconds. Every box's
+// are read together for /api/boxes.
 type cardAggCache struct {
 	mu       sync.Mutex
 	boxes    map[string]cardAgg // one box's, for /api/boxes/{name}
@@ -995,10 +1077,11 @@ type cardAgg struct {
 	at      time.Time
 	totals  store.Totals
 	conns   store.ConnStats
-	awards  []store.Award // live awards, in award order
-	vouches int           // active peer vouches for this box
-	online  bool          // the box was online when this was read
-	seen    time.Time     // and the hub had last heard from it then
+	awards  []store.Award         // live awards, in award order
+	vouches int                   // active peer vouches for this box
+	speeds  map[string]modelSpeed // by model, from the ledger
+	online  bool                  // the box was online when this was read
+	seen    time.Time             // and the hub had last heard from it then
 }
 
 func (g *Gateway) invalidateCardAgg(box string) {
@@ -1009,9 +1092,10 @@ func (g *Gateway) invalidateCardAgg(box string) {
 	c.mu.Unlock()
 }
 
-// cardAgg returns box's cached totals, connection history and awards, reading them when they are
-// older than cardAggTTL.
-func (g *Gateway) cardAgg(ctx context.Context, box string) (cardAgg, error) {
+// cardAgg returns b's cached totals, connection history, awards and the speeds of the models on
+// its card, reading them when they are older than cardAggTTL.
+func (g *Gateway) cardAgg(ctx context.Context, b store.Box) (cardAgg, error) {
+	box := b.Name
 	c := &g.cardAggs
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1034,6 +1118,9 @@ func (g *Gateway) cardAgg(ctx context.Context, box string) (cardAgg, error) {
 	if a.vouches, err = g.st.CountActiveVouches(ctx, store.VouchSubjectBox, box); err != nil {
 		return a, err
 	}
+	if a.speeds, err = g.modelSpeeds(ctx, b); err != nil {
+		return a, err
+	}
 	if c.boxes == nil {
 		c.boxes = map[string]cardAgg{}
 	}
@@ -1043,10 +1130,10 @@ func (g *Gateway) cardAgg(ctx context.Context, box string) (cardAgg, error) {
 	return a, nil
 }
 
-// cardAggsAll returns every box's totals, connection history and awards, by box, reading them
-// together when they are older than cardAggTTL. The map it returns is never changed afterwards: a
+// cardAggsAll returns every box's totals, connection history and awards, by box, and the speeds
+// of the models on the cards of boxes, reading them together when they are older than cardAggTTL. The map it returns is never changed afterwards: a
 // later read makes a new one.
-func (g *Gateway) cardAggsAll(ctx context.Context) (map[string]cardAgg, error) {
+func (g *Gateway) cardAggsAll(ctx context.Context, boxes []store.Box) (map[string]cardAgg, error) {
 	c := &g.cardAggs
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1090,6 +1177,18 @@ func (g *Gateway) cardAggsAll(ctx context.Context) (map[string]cardAgg, error) {
 		a := all[name]
 		a.vouches = n
 		all[name] = a
+	}
+	for _, b := range boxes { // the models on each box's card as listed now
+		if b.Disabled {
+			continue
+		}
+		sp, err := g.modelSpeeds(ctx, b)
+		if err != nil {
+			return nil, err
+		}
+		a := all[b.Name]
+		a.speeds = sp
+		all[b.Name] = a
 	}
 	for name, a := range all {
 		a.at, a.online, a.seen = now, g.hub.Online(name), g.hub.lastSeen(name).UTC()
@@ -1628,7 +1727,7 @@ func tokensPerSecond(e store.Event) *float64 {
 	if e.CompletionTokens == nil || e.TTFTMS == nil || e.DurationMS-*e.TTFTMS <= 0 {
 		return nil
 	}
-	v := math.Round(float64(*e.CompletionTokens)*10000/float64(e.DurationMS-*e.TTFTMS)) / 10
+	v := store.RoundTenth(decodeRate(*e.CompletionTokens, e.DurationMS-*e.TTFTMS))
 	return &v
 }
 

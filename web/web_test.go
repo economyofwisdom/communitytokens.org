@@ -766,6 +766,8 @@ func TestPageCopy(t *testing.T) {
 		`<li><a href="#share-your-computer">Compute provider</a></li>`, `<li><a href="#get-an-api-key">AI user</a></li>`,
 		`<li><a href="#how-it-works">How it works</a></li>`,
 		`<section id="how-it-works" class="window" aria-labelledby="how-title">`, `<h2 id="how-title">How it works</h2>`,
+		"A box's card gives each model's median speed over its last 50 streamed calls: " +
+			"completion tokens over the time after the first token.",
 		"/img/step-share.png", "/img/step-key.png", "/img/step-relay.png", "/img/step-ledger.png",
 		`<p class="role-label">Compute provider</p>`, `<a class="button go" href="#share-your-computer">Share your computer</a>`,
 		`<p class="role-label">AI user</p>`, `<a class="button go" href="#get-an-api-key">Get an API key</a>`,

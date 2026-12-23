@@ -1190,6 +1190,11 @@ function main(handed, takeKey) {
     if (h.memory_gb) {
       parts.push(num(h.memory_gb) + " GB memory");
     }
+    // The GPU as the agent reported it, such as "2× NVIDIA GeForce RTX 3090 (24 GB)". On a Mac it
+    // names the chip, which the line already shows.
+    if (typeof h.gpu === "string" && h.gpu && h.gpu !== h.chip) {
+      parts.push(h.gpu);
+    }
     if (h.gpu_cores) {
       parts.push(num(h.gpu_cores) + " GPU cores");
     }
@@ -1215,6 +1220,15 @@ function main(handed, takeKey) {
       parts.push("context " + num(m.context_length) + (m.context_label ? ", " + m.context_label : ""));
     }
     return parts.join(", ");
+  }
+
+  // speedText is a model's median decode speed the gateway counted, with the calls behind it, or a
+  // dash when the gateway gives none.
+  function speedText(m) {
+    if (!finite(m.median_tokens_per_second) || !finite(m.median_calls)) {
+      return "median " + DASH + " tok/s";
+    }
+    return "median " + num(m.median_tokens_per_second) + " tok/s over " + plural(m.median_calls, "call", "calls");
   }
 
   // A badge's id and its images as the gateway gives them; anything else is left off the card.
@@ -1293,6 +1307,7 @@ function main(handed, takeKey) {
       if (d) {
         li.append(span("detail", " (" + d + ")"));
       }
+      li.append(span("speed", " · " + speedText(md)));
       items.push(li);
     }
     ul.replaceChildren(...items);

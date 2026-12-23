@@ -100,9 +100,10 @@ One row per call: time, box, model, the consumer key's short label, prompt and c
 |---|---|---|
 | Box | name, address, status (online or offline), last seen, hours online | gateway |
 | Producer | display name, short description | declared by the producer |
-| Hardware | chip, memory, GPU cores, OS | detected by the agent (on macOS: `sysctl`, `system_profiler`) |
+| Hardware | chip, memory, GPU and its memory, GPU cores, OS | detected by the agent (on macOS: `sysctl`, `system_profiler`; on Linux and Windows: `nvidia-smi`) |
 | Engine | name and version | detected by the agent |
 | Models | name, parameters, quantization, context length | detected from the engine |
+| Model speed | each model's median decode speed over its last 50 streamed calls with a usage report, and the calls behind it; a dash below 5 calls | the ledger |
 | Usage | requests served, tokens served | the ledger |
 
 Each block says whether it was declared or detected. A memory figure above 16 TB, or a GPU core count above 1,024, is no computer's: the card shows it blank and the shared totals leave it out. After the hello that opens a connection, the gateway takes a new card from the agent at most once every 10 seconds.

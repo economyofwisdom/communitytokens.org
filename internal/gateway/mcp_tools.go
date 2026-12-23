@@ -74,7 +74,7 @@ func (g *Gateway) directoryTools() []directoryTool {
 		{
 			def: &mcp.Tool{
 				Name:        "ct_list_boxes",
-				Description: "List enrolled community compute boxes with status, hardware, engine, shared models, capabilities (chat, images, speech, transcriptions, videos), allow_tools, vouched_only, vouches, and usage totals.",
+				Description: "List enrolled community compute boxes with status, hardware (GPU and its memory included), engine, shared models with each one's median decode speed the gateway counted, capabilities (chat, images, speech, transcriptions, videos), allow_tools, vouched_only, vouches, and usage totals.",
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -143,7 +143,7 @@ func (g *Gateway) directoryTools() []directoryTool {
 		{
 			def: &mcp.Tool{
 				Name:        "ct_get_box",
-				Description: "Get the full public card for one enrolled box by name, including models, context lengths, capabilities, queue state, badges, and usage totals.",
+				Description: "Get the full public card for one enrolled box by name, including hardware, models, context lengths, each model's median decode speed the gateway counted, capabilities, queue state, badges, and usage totals.",
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -175,7 +175,7 @@ func (g *Gateway) directoryTools() []directoryTool {
 				if err != nil {
 					return nil, errMCPInternal
 				}
-				agg, err := g.cardAgg(ctx, b.Name)
+				agg, err := g.cardAgg(ctx, b)
 				if err != nil {
 					return nil, errMCPInternal
 				}

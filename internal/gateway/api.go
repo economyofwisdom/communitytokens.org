@@ -468,19 +468,78 @@ func clip(s string) string {
 
 // keyRate is the per-address keys an hour, from the database so admin key-rate applies live.
 func (g *Gateway) keyRate(ctx context.Context) (int, error) {
-	v, err := g.st.Setting(ctx, settingKeyRate)
+	return g.keyCount(ctx, settingKeyRate, defaultKeyRate)
+}
+
+// The key limits past the per-address one (#242, ADR 0049), each over store.KeyRateWindow.
+const (
+	defaultKeySubnetRate = 20                // consumer keys per /24 or /64 network, until admin key-subnet-rate
+	defaultKeyCeiling    = 500               // new consumer keys across the gateway, until admin key-ceiling
+	settingKeySubnetRate = "key_subnet_rate" // set by admin key-subnet-rate
+	settingKeyCeiling    = "key_ceiling"     // set by admin key-ceiling
+)
+
+// keyLimits are the limits a new consumer key is held to, from the database so the admin commands
+// apply live. The limit by network is never below the one by address, so key-rate alone opens a
+// venue whose people share one address.
+func (g *Gateway) keyLimits(ctx context.Context) (store.KeyLimits, error) {
+	var l store.KeyLimits
+	var err error
+	if l.PerAddress, err = g.keyRate(ctx); err != nil {
+		return l, err
+	}
+	if l.PerNetwork, err = g.keyCount(ctx, settingKeySubnetRate, defaultKeySubnetRate); err != nil {
+		return l, err
+	}
+	l.PerNetwork = max(l.PerNetwork, l.PerAddress)
+	l.PerGateway, err = g.keyCount(ctx, settingKeyCeiling, defaultKeyCeiling)
+	return l, err
+}
+
+// keyRefusalText names the limit that refused a key: "key limit reached: " and the count.
+func keyRefusalText(refused store.KeyLimit, l store.KeyLimits, network string) string {
+	switch refused {
+	case store.KeyLimitNetwork:
+		_, size, _ := strings.Cut(network, "/")
+		return "key limit reached: " + strconv.Itoa(l.PerNetwork) + " keys an hour from one /" + size + " network"
+	case store.KeyLimitGateway:
+		return "key limit reached: " + strconv.Itoa(l.PerGateway) + " new keys an hour across the gateway"
+	case store.KeyAdmitted, store.KeyLimitAddress:
+	}
+	return "key limit reached: " + strconv.Itoa(l.PerAddress) + " keys an hour from one address"
+}
+
+// keyCount reads a key limit setting, a whole number of 1 or more, or def while it is unset.
+func (g *Gateway) keyCount(ctx context.Context, name string, def int) (int, error) {
+	v, err := g.st.Setting(ctx, name)
 	if err != nil || v == "" {
-		return defaultKeyRate, err
+		return def, err
 	}
 	if n, err := strconv.Atoi(v); err == nil && n >= 1 {
 		return n, nil
 	}
-	return defaultKeyRate, nil // a value that is not a whole number of 1 or more counts as unset
+	return def, nil // a value that is not a whole number of 1 or more counts as unset
 }
 
-// issueKey issues a consumer key once the consumer accepts the notice. Limits: admin pause-keys,
-// and key_rate keys an hour from one client address. The key keeps that address for the hour the
-// limit counts, and the store blanks it after.
+// keyNetwork is the network a client address counts in for the key limit by network: its /24 for
+// IPv4, an IPv4 address written as IPv6 included, and its /64 for IPv6. A value that is no address
+// has none, "".
+func keyNetwork(addr string) string {
+	ip := net.ParseIP(addr)
+	switch {
+	case ip == nil:
+		return ""
+	case ip.To4() != nil:
+		return ip.Mask(net.CIDRMask(24, 32)).String() + "/24"
+	default:
+		return ip.Mask(net.CIDRMask(64, 128)).String() + "/64"
+	}
+}
+
+// issueKey issues a consumer key once the consumer accepts the notice. Limits: admin pause-keys;
+// key_rate keys an hour from one client address; key_subnet_rate from the address's /24 or /64,
+// and never fewer than key_rate; and key_ceiling across the gateway. The key keeps that address and
+// its network for the hour the limits count, and the store blanks them after.
 func (g *Gateway) issueKey(w http.ResponseWriter, r *http.Request) {
 	sctx := context.WithoutCancel(r.Context()) // store calls run to the end (Gateway.st)
 	var req struct {
@@ -504,7 +563,7 @@ func (g *Gateway) issueKey(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "key issuance is paused")
 		return
 	}
-	rate, err := g.keyRate(sctx)
+	limits, err := g.keyLimits(sctx)
 	if err != nil {
 		internalError(w, "keys", err)
 		return
@@ -516,13 +575,14 @@ func (g *Gateway) issueKey(w http.ResponseWriter, r *http.Request) {
 		exp = &t
 	}
 	key := newKey()
-	k := store.Key{ID: newKeyID(), Label: keyLabel(key), Hash: hashSecret(key), CreatedAt: now, ExpiresAt: exp, IP: clientIP(r), Note: clip(req.Label)}
-	ok, retryAt, err := g.st.InsertKeyLimitedRetry(sctx, k, now.Add(-store.KeyRateWindow), rate)
+	ip := clientIP(r)
+	k := store.Key{ID: newKeyID(), Label: keyLabel(key), Hash: hashSecret(key), CreatedAt: now, ExpiresAt: exp, IP: ip, Net: keyNetwork(ip), Note: clip(req.Label)}
+	refused, retryAt, err := g.st.InsertKeyWithin(sctx, k, now.Add(-store.KeyRateWindow), limits)
 	if err != nil {
 		internalError(w, "keys", err)
 		return
 	}
-	if !ok {
+	if refused != store.KeyAdmitted {
 		if retryAt.IsZero() {
 			retryAt = now.UTC().Add(store.KeyRateWindow)
 		}
@@ -537,7 +597,7 @@ func (g *Gateway) issueKey(w http.ResponseWriter, r *http.Request) {
 			} `json:"error"`
 			RetryAt string `json:"retry_at"`
 		}
-		resp.Error.Message = "key limit reached: " + strconv.Itoa(rate) + " keys an hour from one address"
+		resp.Error.Message = keyRefusalText(refused, limits, k.Net)
 		resp.RetryAt = retryAt.UTC().Format(time.RFC3339)
 		writeJSON(w, http.StatusTooManyRequests, resp)
 		return

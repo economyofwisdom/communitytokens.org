@@ -122,10 +122,17 @@ deploy/admin.sh key-rate 100
 
 Pick a whole number `N` that covers the expected room size. The setting writes
 to SQLite and applies to the next `POST /api/keys` call without restarting the
-gateway. Once the event ends, return the limit to its default:
+gateway. The limit by network (20 keys an hour from one /24 or /64 by default)
+never sits below `key-rate`, so this one command opens a room behind one
+address. A venue that hands out many addresses in one network also runs
+`deploy/admin.sh key-subnet-rate N`. The whole gateway issues 500 new keys an
+hour by default; for a larger crowd, run `deploy/admin.sh key-ceiling N`.
+Once the event ends, return the limit to its default:
 
 ```
 deploy/admin.sh key-rate 5
+deploy/admin.sh key-subnet-rate 20
+deploy/admin.sh key-ceiling 500
 ```
 
 ## Switch a box off

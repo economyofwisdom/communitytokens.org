@@ -40,7 +40,7 @@ CREATE TABLE IF NOT EXISTS keys (
   id TEXT PRIMARY KEY, label TEXT NOT NULL DEFAULT '', hash TEXT NOT NULL,
   owner_box TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL,
   ip TEXT NOT NULL DEFAULT '', disabled INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '',
-  expires_at INTEGER);
+  expires_at INTEGER, net TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS usage (
   id TEXT PRIMARY KEY, ts INTEGER NOT NULL, box TEXT NOT NULL, key_id TEXT NOT NULL,
   model TEXT NOT NULL DEFAULT '', prompt_tokens INTEGER, completion_tokens INTEGER, ttft_ms INTEGER,
@@ -151,6 +151,7 @@ var addedColumns = [][3]string{
 	{"usage", "agent_engine_sent_ms", "INTEGER"},       // the agent sent the request to the engine, in ms from its req frame
 	{"usage", "agent_engine_first_byte_ms", "INTEGER"}, // the engine's first answer byte reached the agent
 	{"keys", "expires_at", "INTEGER"},                  // Unix seconds when a session key expires; NULL for permanent keys
+	{"keys", "net", "TEXT NOT NULL DEFAULT ''"},        // the /24 or /64 of ip, blanked with it; "" when none
 }
 
 // Open opens (creating if needed) the database at path and runs migrations.
@@ -197,7 +198,7 @@ func migrate(ctx context.Context, db *sql.DB) error {
 			return err
 		}
 	}
-	for _, m := range []func(context.Context, *sql.Tx) error{migrateEvents, migrateEventKinds, migrateEventIndexes, migrateVouchSubjects} {
+	for _, m := range []func(context.Context, *sql.Tx) error{migrateEvents, migrateEventKinds, migrateEventIndexes, migrateVouchSubjects, migrateKeyIndexes} {
 		if err := m(ctx, tx); err != nil {
 			return err
 		}
@@ -208,6 +209,23 @@ func migrate(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// keyIndexes serve the key limits by network and across the gateway (InsertKeyWithin). keys_net
+// is on a column added after the first schema, so it is made here, after addedColumns.
+var keyIndexes = []string{
+	`CREATE INDEX IF NOT EXISTS keys_net ON keys(net, created_at)`,
+	`CREATE INDEX IF NOT EXISTS keys_created ON keys(created_at)`,
+}
+
+// migrateKeyIndexes makes each of keyIndexes a database lacks.
+func migrateKeyIndexes(ctx context.Context, tx *sql.Tx) error {
+	for _, q := range keyIndexes {
+		if _, err := tx.ExecContext(ctx, q); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // querier is a *sql.DB or a *sql.Tx.
@@ -271,7 +289,8 @@ type Box struct {
 
 // Key is a consumer key. Label is the first 6 characters after ctk_, shown in the public ledger;
 // Note is the consumer's own label, never shown publicly. ExpiresAt is nil for permanent keys
-// and set for expiring browser session keys.
+// and set for expiring browser session keys. Net is the network IP counts in for the key limit by
+// network, kept and blanked with IP; "" when none.
 type Key struct {
 	ID, Label, Hash, OwnerBox string
 	CreatedAt                 time.Time
@@ -279,6 +298,7 @@ type Key struct {
 	IP                        string
 	Disabled                  bool
 	Note                      string
+	Net                       string
 }
 
 // IsExpired reports whether k carries an expiry time and now is at or past it.
@@ -489,7 +509,7 @@ func (s *Store) ListConnections(ctx context.Context, box string) ([]Connection, 
 	return out, rows.Err()
 }
 
-const insertKeySQL = `INSERT INTO keys(id,label,hash,owner_box,created_at,ip,disabled,note,expires_at) VALUES(?,?,?,?,?,?,?,?,?)`
+const insertKeySQL = `INSERT INTO keys(id,label,hash,owner_box,created_at,ip,disabled,note,expires_at,net) VALUES(?,?,?,?,?,?,?,?,?,?)`
 
 func nullTime(p *time.Time) any {
 	if p == nil {
@@ -499,7 +519,7 @@ func nullTime(p *time.Time) any {
 }
 
 func keyArgs(k Key) []any {
-	return []any{k.ID, k.Label, k.Hash, k.OwnerBox, k.CreatedAt.Unix(), k.IP, k.Disabled, k.Note, nullTime(k.ExpiresAt)}
+	return []any{k.ID, k.Label, k.Hash, k.OwnerBox, k.CreatedAt.Unix(), k.IP, k.Disabled, k.Note, nullTime(k.ExpiresAt), k.Net}
 }
 
 func (s *Store) InsertKey(ctx context.Context, k Key) error {
@@ -511,8 +531,8 @@ func (s *Store) GetKey(ctx context.Context, id string) (Key, error) {
 	var k Key
 	var created int64
 	var expires sql.NullInt64
-	err := s.db.QueryRowContext(ctx, `SELECT id,label,hash,owner_box,created_at,ip,disabled,note,expires_at FROM keys WHERE id=?`, id).
-		Scan(&k.ID, &k.Label, &k.Hash, &k.OwnerBox, &created, &k.IP, &k.Disabled, &k.Note, &expires)
+	err := s.db.QueryRowContext(ctx, `SELECT id,label,hash,owner_box,created_at,ip,disabled,note,expires_at,net FROM keys WHERE id=?`, id).
+		Scan(&k.ID, &k.Label, &k.Hash, &k.OwnerBox, &created, &k.IP, &k.Disabled, &k.Note, &expires, &k.Net)
 	k.CreatedAt = time.Unix(created, 0).UTC()
 	if expires.Valid {
 		t := time.Unix(expires.Int64, 0).UTC()
@@ -928,9 +948,9 @@ type execer interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
-// forgetKeyAddresses blanks the address of every key created at or before before.
+// forgetKeyAddresses blanks the address and its network of every key created at or before before.
 func forgetKeyAddresses(ctx context.Context, q execer, before time.Time) error {
-	_, err := q.ExecContext(ctx, `UPDATE keys SET ip='' WHERE ip<>'' AND created_at<=?`, before.Unix())
+	_, err := q.ExecContext(ctx, `UPDATE keys SET ip='', net='' WHERE (ip<>'' OR net<>'') AND created_at<=?`, before.Unix())
 	return err
 }
 
@@ -947,41 +967,97 @@ func (s *Store) InsertKeyLimited(ctx context.Context, k Key, since time.Time, ma
 // InsertKeyLimitedRetry behaves like InsertKeyLimited and, when the limit refuses k, also returns
 // the earliest UTC time a key from k.IP leaves the current window so another key can be issued.
 func (s *Store) InsertKeyLimitedRetry(ctx context.Context, k Key, since time.Time, max int) (bool, time.Time, error) {
+	refused, retryAt, err := s.InsertKeyWithin(ctx, k, since, KeyLimits{PerAddress: max})
+	return refused == KeyAdmitted && err == nil, retryAt, err
+}
+
+// KeyLimits are the counts of consumer keys created after a time that a new consumer key is held
+// to. A limit of 0 or less counts nothing, and so does PerNetwork for a key whose Net is "".
+type KeyLimits struct {
+	PerAddress int // keys from the key's IP
+	PerNetwork int // keys from the key's Net, its /24 or /64
+	PerGateway int // keys from anywhere
+}
+
+// KeyLimit names the limit that refused a key, or KeyAdmitted.
+type KeyLimit int
+
+const (
+	KeyAdmitted KeyLimit = iota
+	KeyLimitAddress
+	KeyLimitNetwork
+	KeyLimitGateway
+)
+
+// InsertKeyWithin inserts the consumer key k unless one of limits is spent by the consumer keys
+// created after since: those from k.IP, those from k.Net, and those from anywhere. The counts and the
+// insert are one statement, so two requests cannot both pass a count. The journal records an
+// inserted key as issued, with neither its id nor its label. Inserted or not, every key created at
+// or before since loses its address and network, which the limits no longer count. A refused key
+// gets the limit that refused it, the most specific first, and the earliest UTC time a key leaves
+// that limit's count; the time is zero when none would.
+func (s *Store) InsertKeyWithin(ctx context.Context, k Key, since time.Time, limits KeyLimits) (KeyLimit, time.Time, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return false, time.Time{}, err
+		return KeyAdmitted, time.Time{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	if err := forgetKeyAddresses(ctx, tx, since); err != nil {
-		return false, time.Time{}, err
+		return KeyAdmitted, time.Time{}, err
 	}
-	args := append(keyArgs(k), k.IP, since.Unix(), max)
-	res, err := tx.ExecContext(ctx, `INSERT INTO keys(id,label,hash,owner_box,created_at,ip,disabled,note,expires_at)
-SELECT ?,?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM keys WHERE ip=? AND owner_box='' AND created_at>?) < ?`, args...)
+	after := since.Unix()
+	args := append(keyArgs(k), k.IP, after, limits.PerAddress, limits.PerAddress,
+		k.Net, limits.PerNetwork, k.Net, after, limits.PerNetwork,
+		limits.PerGateway, after, limits.PerGateway)
+	res, err := tx.ExecContext(ctx, `INSERT INTO keys(id,label,hash,owner_box,created_at,ip,disabled,note,expires_at,net)
+SELECT ?,?,?,?,?,?,?,?,?,? WHERE
+  ((SELECT COUNT(*) FROM keys WHERE ip=? AND owner_box='' AND created_at>?) < ? OR ? < 1)
+  AND (?='' OR ? < 1 OR (SELECT COUNT(*) FROM keys WHERE net=? AND owner_box='' AND created_at>?) < ?)
+  AND (? < 1 OR (SELECT COUNT(*) FROM keys WHERE owner_box='' AND created_at>?) < ?)`, args...)
 	if err := changed(res, err); err != nil {
-		if errors.Is(err, ErrStale) {
-			var oldestUnix int64
-			offset := max - 1
-			if offset < 0 {
-				offset = 0
-			}
-			qerr := tx.QueryRowContext(ctx,
-				`SELECT created_at FROM keys WHERE ip=? AND owner_box='' AND created_at>? ORDER BY created_at DESC LIMIT 1 OFFSET ?`,
-				k.IP, since.Unix(), offset).Scan(&oldestUnix)
-			var retryAt time.Time
-			if qerr == nil {
-				retryAt = time.Unix(oldestUnix, 0).UTC().Add(KeyRateWindow)
-			} else if !errors.Is(qerr, sql.ErrNoRows) {
-				return false, time.Time{}, qerr
-			}
-			return false, retryAt, tx.Commit() // the addresses blanked above stay blank
+		if !errors.Is(err, ErrStale) {
+			return KeyAdmitted, time.Time{}, err
 		}
-		return false, time.Time{}, err
+		limit, retryAt, err := keyRefusal(ctx, tx, k, after, limits)
+		if err != nil {
+			return KeyAdmitted, time.Time{}, err
+		}
+		return limit, retryAt, tx.Commit() // the addresses blanked above stay blank
 	}
 	if err := insertEvent(ctx, tx, k.CreatedAt, EventKeyIssued, "", ""); err != nil {
-		return false, time.Time{}, err
+		return KeyAdmitted, time.Time{}, err
 	}
-	return true, time.Time{}, tx.Commit()
+	return KeyAdmitted, time.Time{}, tx.Commit()
+}
+
+// keyRefusal finds which of limits refused k, the most specific first, and when a key leaves that
+// limit's count: the time the max-th newest key it counts was created, plus KeyRateWindow.
+func keyRefusal(ctx context.Context, tx *sql.Tx, k Key, after int64, limits KeyLimits) (KeyLimit, time.Time, error) {
+	for _, c := range []struct {
+		limit KeyLimit
+		max   int
+		where string
+		args  []any
+	}{
+		{KeyLimitAddress, limits.PerAddress, `ip=? AND `, []any{k.IP}},
+		{KeyLimitNetwork, limits.PerNetwork, `net=? AND `, []any{k.Net}},
+		{KeyLimitGateway, limits.PerGateway, ``, nil},
+	} {
+		if c.max < 1 || (c.limit == KeyLimitNetwork && k.Net == "") {
+			continue
+		}
+		q := `SELECT created_at FROM keys WHERE ` + c.where + `owner_box='' AND created_at>? ORDER BY created_at DESC LIMIT 1 OFFSET ?`
+		var created int64
+		err := tx.QueryRowContext(ctx, q, append(c.args, after, c.max-1)...).Scan(&created)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			continue // this limit has room
+		case err != nil:
+			return KeyAdmitted, time.Time{}, err
+		}
+		return c.limit, time.Unix(created, 0).UTC().Add(KeyRateWindow), nil
+	}
+	return KeyLimitAddress, time.Time{}, nil // no count is full now; the caller retries in a window
 }
 
 // DisableKey disables the key whose id is ref or, failing that, the one key whose label is ref.

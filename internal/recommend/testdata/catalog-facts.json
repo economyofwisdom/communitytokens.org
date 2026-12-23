@@ -1,0 +1,446 @@
+{
+  "read_on": "2026-12-23",
+  "read_from": "Anonymous reads of the Ollama registry manifests and the Hugging Face API at each source below. download_bytes is every layer of an Ollama tag, the listed files, or every file of a repository that a runner fetches whole.",
+  "models": {
+    "aa-qwen35-4b-vlm": {
+      "card": {
+        "repo": "Qwen/Qwen3.5-4B",
+        "revision": "851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a",
+        "licence": "apache-2.0",
+        "params": 4659865088,
+        "params_source": "safetensors total in the API answer"
+      },
+      "artifacts": {
+        "ollama": {
+          "name": "qwen3.5:4b",
+          "source": "https://registry.ollama.ai/v2/library/qwen3.5/manifests/4b",
+          "download_bytes": 3324173934
+        },
+        "mlx": {
+          "name": "mlx-community/Qwen3.5-4B-4bit",
+          "source": "https://huggingface.co/api/models/mlx-community/Qwen3.5-4B-4bit?blobs=true",
+          "revision": "0e7ffd5c629ef7719d4cbc04069232580bfa9d9c",
+          "download_bytes": 3061130647
+        },
+        "llama-server": {
+          "name": "ggml-org/Qwen3.5-4B-GGUF:Q4_K_M",
+          "source": "https://huggingface.co/api/models/ggml-org/Qwen3.5-4B-GGUF?blobs=true",
+          "revision": "8d43d974efc48399cb58957ad49c8b26bf5a109c",
+          "licence": "apache-2.0",
+          "files": {
+            "Qwen3.5-4B-Q4_K_M.gguf": 3032091584,
+            "mmproj-Qwen3.5-4B-BF16.gguf": 675569120
+          },
+          "download_bytes": 3707660704
+        }
+      }
+    },
+    "aa-gemma4-e4b-it": {
+      "card": {
+        "repo": "google/gemma-4-E4B-it",
+        "revision": "4ecc2ba63bcac23ba4a767fc87025b1450f84c9c",
+        "licence": "apache-2.0",
+        "params": 7996156490,
+        "params_source": "safetensors total in the API answer"
+      },
+      "artifacts": {
+        "ollama": {
+          "name": "gemma4:e4b",
+          "source": "https://registry.ollama.ai/v2/library/gemma4/manifests/e4b",
+          "download_bytes": 6583656505
+        },
+        "mlx": {
+          "name": "mlx-community/gemma-4-e4b-it-4bit",
+          "source": "https://huggingface.co/api/models/mlx-community/gemma-4-e4b-it-4bit?blobs=true",
+          "revision": "475b9088d29754a3379866cf5aeb6b41acd313c2",
+          "licence": "gemma",
+          "download_bytes": 5179241512
+        },
+        "llama-server": {
+          "name": "unsloth/gemma-4-E4B-it-GGUF:Q4_K_M",
+          "source": "https://huggingface.co/api/models/unsloth/gemma-4-E4B-it-GGUF?blobs=true",
+          "revision": "bfc15c382204943c3a8fff0c750b94ae2364d7a3",
+          "licence": "apache-2.0",
+          "files": {
+            "gemma-4-E4B-it-Q4_K_M.gguf": 4977171584,
+            "mmproj-BF16.gguf": 991552320
+          },
+          "download_bytes": 5968723904
+        }
+      }
+    },
+    "aa-qwen35-9b-vlm": {
+      "card": {
+        "repo": "Qwen/Qwen3.5-9B",
+        "revision": "c202236235762e1c871ad0ccb60c8ee5ba337b9a",
+        "licence": "apache-2.0",
+        "params": 9653104368,
+        "params_source": "safetensors total in the API answer"
+      },
+      "artifacts": {
+        "ollama": {
+          "name": "qwen3.5:9b",
+          "source": "https://registry.ollama.ai/v2/library/qwen3.5/manifests/9b",
+          "download_bytes": 6550825550
+        },
+        "mlx": {
+          "name": "mlx-community/Qwen3.5-9B-4bit",
+          "source": "https://huggingface.co/api/models/mlx-community/Qwen3.5-9B-4bit?blobs=true",
+          "revision": "8b2b98c00a6b4d291155e4890773ca8f769aee53",
+          "licence": "apache-2.0",
+          "download_bytes": 5977073303
+        },
+        "llama-server": {
+          "name": "unsloth/Qwen3.5-9B-GGUF:Q4_K_M",
+          "source": "https://huggingface.co/api/models/unsloth/Qwen3.5-9B-GGUF?blobs=true",
+          "revision": "3885219b6810b007914f3a7950a8d1b469d598a5",
+          "licence": "apache-2.0",
+          "files": {
+            "Qwen3.5-9B-Q4_K_M.gguf": 5680522464,
+            "mmproj-BF16.gguf": 921705024
+          },
+          "download_bytes": 6602227488
+        }
+      }
+    },
+    "aa-gemma4-26b-vlm": {
+      "card": {
+        "repo": "google/gemma-4-26B-A4B-it",
+        "revision": "4d7ae4984b7db7de8f8457170b3f1a419ee76d52",
+        "licence": "apache-2.0",
+        "params": 25805936206,
+        "params_source": "safetensors total in the API answer"
+      },
+      "artifacts": {
+        "ollama": {
+          "name": "gemma4:26b",
+          "source": "https://registry.ollama.ai/v2/library/gemma4/manifests/26b",
+          "download_bytes": 18731025629
+        },
+        "mlx": {
+          "name": "mlx-community/gemma-4-26b-a4b-it-4bit",
+          "source": "https://huggingface.co/api/models/mlx-community/gemma-4-26b-a4b-it-4bit?blobs=true",
+          "revision": "0d77464eeb233a2da68ebf9d7dc4edaac7db956d",
+          "licence": "apache-2.0",
+          "download_bytes": 15373588575
+        },
+        "llama-server": {
+          "name": "unsloth/gemma-4-26B-A4B-it-GGUF:UD-Q4_K_M",
+          "source": "https://huggingface.co/api/models/unsloth/gemma-4-26B-A4B-it-GGUF?blobs=true",
+          "revision": "c099eb48e663fd284577b04978a94ffccb261841",
+          "licence": "apache-2.0",
+          "files": {
+            "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf": 16947541728,
+            "mmproj-BF16.gguf": 1194828256
+          },
+          "download_bytes": 18142369984
+        },
+        "vllm": {
+          "name": "cyankiwi/gemma-4-26B-A4B-it-AWQ-4bit",
+          "source": "https://huggingface.co/api/models/cyankiwi/gemma-4-26B-A4B-it-AWQ-4bit?blobs=true",
+          "revision": "5c5db8a7aeabb70b27923ef56536aa5343ecbb5b",
+          "licence": "apache-2.0",
+          "download_bytes": 17227430295
+        }
+      }
+    },
+    "aa-muse-glimmer-15-30b": {
+      "card": {
+        "repo": "meta-models/Muse-Glimmer-1.5-30B",
+        "revision": "4bc2b4050e6e7ea0d989131dbe55d7eb5b1a72aa",
+        "licence": "apache-2.0",
+        "params": 29776626688,
+        "params_source": "safetensors total in the API answer"
+      },
+      "artifacts": {
+        "ollama": {
+          "name": "muse-glimmer-1.5:30b",
+          "source": "https://registry.ollama.ai/v2/library/muse-glimmer-1.5/manifests/30b",
+          "download_bytes": 19234564765
+        },
+        "mlx": {
+          "name": "lmstudio-community/Muse-Glimmer-1.5-30B-MLX-4bit",
+          "source": "https://huggingface.co/api/models/lmstudio-community/Muse-Glimmer-1.5-30B-MLX-4bit?blobs=true",
+          "revision": "1b47fc5b30bc9a64650fb3ac3ee30451957fdca4",
+          "licence": "apache-2.0",
+          "download_bytes": 17404967633
+        },
+        "llama-server": {
+          "name": "unsloth/Muse-Glimmer-1.5-30B-GGUF:UD-Q4_K_XL",
+          "source": "https://huggingface.co/api/models/unsloth/Muse-Glimmer-1.5-30B-GGUF?blobs=true",
+          "revision": "3fd47b689ebdc2e160b537717cae869a85e1811a",
+          "licence": "apache-2.0",
+          "files": {
+            "Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf": 15686273120,
+            "mmproj-Muse-Glimmer-1.5-30B-BF16.gguf": 3852786720
+          },
+          "download_bytes": 19539059840
+        },
+        "vllm": {
+          "name": "meta-models/Muse-Glimmer-1.5-30B-NVFP4",
+          "source": "https://huggingface.co/api/models/meta-models/Muse-Glimmer-1.5-30B-NVFP4?blobs=true",
+          "revision": "10be8b0abc62ea899ac715f7d9ad29517b203604",
+          "licence": "apache-2.0",
+          "download_bytes": 17430148363
+        }
+      }
+    },
+    "aa-qwen4-35b-a3b": {
+      "card": {
+        "repo": "Qwen/Qwen4-35B-A3B",
+        "revision": "c93e56b88723044caa5fb44d752795e41f7a0cc8",
+        "licence": "apache-2.0",
+        "params": 56823261843,
+        "params_source": "safetensors total in the API answer"
+      },
+      "artifacts": {
+        "ollama": {
+          "name": "qwen4:35b-a3b",
+          "source": "https://registry.ollama.ai/v2/library/qwen4/manifests/35b-a3b",
+          "download_bytes": 36981025364
+        },
+        "mlx": {
+          "name": "lmstudio-community/Qwen4-35B-A3B-MLX-4bit",
+          "source": "https://huggingface.co/api/models/lmstudio-community/Qwen4-35B-A3B-MLX-4bit?blobs=true",
+          "revision": "6a3a6ed7b4200b658fb10b690d869272e93cb598",
+          "licence": "apache-2.0",
+          "download_bytes": 32173180700
+        },
+        "llama-server": {
+          "name": "ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M",
+          "source": "https://huggingface.co/api/models/ggml-org/Qwen4-35B-A3B-GGUF?blobs=true",
+          "revision": "3491e7cd686ae33d406931faf76db98fc6cb9c06",
+          "licence": "apache-2.0",
+          "files": {
+            "Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf": 10948032,
+            "Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf": 27989660224,
+            "Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf": 4897230240,
+            "mmproj-Qwen4-35B-A3B-Q8_0.gguf": 614194208
+          },
+          "download_bytes": 33512032704
+        }
+      }
+    },
+    "aa-qwen25-coder-7b": {
+      "card": {
+        "repo": "Qwen/Qwen2.5-Coder-7B-Instruct",
+        "revision": "c03e6d358207e414f1eca0bb1891e29f1db0e242",
+        "licence": "apache-2.0",
+        "params": 7615616512,
+        "params_source": "safetensors total in the API answer"
+      },
+      "artifacts": {
+        "ollama": {
+          "name": "qwen2.5-coder:7b",
+          "source": "https://registry.ollama.ai/v2/library/qwen2.5-coder/manifests/7b",
+          "download_bytes": 4683087561
+        },
+        "llama-server": {
+          "name": "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M",
+          "source": "https://huggingface.co/api/models/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF?blobs=true",
+          "revision": "13fb94bfda8c8cf22497dc57b78f391a9acb426a",
+          "licence": "apache-2.0",
+          "files": {
+            "qwen2.5-coder-7b-instruct-q4_k_m.gguf": 4683073536
+          },
+          "download_bytes": 4683073536
+        }
+      }
+    },
+    "aa-qwen25-coder-32b": {
+      "card": {
+        "repo": "Qwen/Qwen2.5-Coder-32B-Instruct",
+        "revision": "381fc969f78efac66bc87ff7ddeadb7e73c218a7",
+        "licence": "apache-2.0",
+        "params": 32763876352,
+        "params_source": "safetensors total in the API answer"
+      },
+      "artifacts": {
+        "ollama": {
+          "name": "qwen2.5-coder:32b",
+          "source": "https://registry.ollama.ai/v2/library/qwen2.5-coder/manifests/32b",
+          "download_bytes": 19851349898
+        },
+        "llama-server": {
+          "name": "Qwen/Qwen2.5-Coder-32B-Instruct-GGUF:Q4_K_M",
+          "source": "https://huggingface.co/api/models/Qwen/Qwen2.5-Coder-32B-Instruct-GGUF?blobs=true",
+          "revision": "9d3053fce650fe1cdbdb75998c2a87add9d178ef",
+          "licence": "apache-2.0",
+          "files": {
+            "qwen2.5-coder-32b-instruct-q4_k_m.gguf": 19851335872
+          },
+          "download_bytes": 19851335872
+        },
+        "vllm": {
+          "name": "Qwen/Qwen2.5-Coder-32B-Instruct-AWQ",
+          "source": "https://huggingface.co/api/models/Qwen/Qwen2.5-Coder-32B-Instruct-AWQ?blobs=true",
+          "revision": "1ed0a6145da0ce550c628e8e8b678f51e695995d",
+          "licence": "apache-2.0",
+          "download_bytes": 19340645055
+        }
+      }
+    },
+    "aa-z-image-turbo": {
+      "card": {
+        "repo": "Tongyi-MAI/Z-Image-Turbo",
+        "revision": "f332072aa78be7aecdf3ee76d5c247082da564a6",
+        "licence": "apache-2.0",
+        "params": 6154908736,
+        "params_source": "safetensors total in the API answer"
+      },
+      "artifacts": {
+        "bridge": {
+          "name": "Comfy-Org/Z-Image-Turbo",
+          "source": "https://huggingface.co/api/models/Comfy-Org/Z-Image-Turbo?blobs=true",
+          "revision": "6fc90a3b1b653e935a0d175e260736de25b84df5",
+          "licence": "apache-2.0",
+          "files": {
+            "split_files/diffusion_models/z_image_turbo_int8_convrot.safetensors": 6201001296,
+            "split_files/text_encoders/qwen_3_4b_fp8_mixed.safetensors": 5631994051,
+            "split_files/vae/ae.safetensors": 335304388
+          },
+          "download_bytes": 12168299735
+        }
+      }
+    },
+    "aa-flux-schnell": {
+      "card": {
+        "repo": "black-forest-labs/FLUX.1-schnell",
+        "revision": "169573f54945f633efbe126a40a5676b4228363c",
+        "licence": "apache-2.0",
+        "params": 11891178560,
+        "params_source": "safetensors total in the API answer",
+        "gated": "auto"
+      },
+      "artifacts": {
+        "bridge": {
+          "name": "Comfy-Org/Flux-1-Schnell",
+          "source": "https://huggingface.co/api/models/Comfy-Org/Flux-1-Schnell?blobs=true",
+          "revision": "d31e04067066d92c55ece2b01748dcc337725d7a",
+          "licence": "apache-2.0",
+          "files": {
+            "flux1-schnell-fp8.safetensors": 17236328572
+          },
+          "download_bytes": 17236328572
+        }
+      }
+    },
+    "aa-kokoro-82m": {
+      "card": {
+        "repo": "hexgrad/Kokoro-82M",
+        "revision": "f3ff3571791e39611d31c381e3a41a3af07b4987",
+        "licence": "apache-2.0",
+        "params": 82000000,
+        "params_source": "the model card's text"
+      },
+      "artifacts": {
+        "bridge": {
+          "name": "hexgrad/Kokoro-82M",
+          "source": "https://huggingface.co/api/models/hexgrad/Kokoro-82M?blobs=true",
+          "revision": "f3ff3571791e39611d31c381e3a41a3af07b4987",
+          "licence": "apache-2.0",
+          "download_bytes": 363323757
+        }
+      }
+    },
+    "aa-fish-audio-s2": {
+      "card": {
+        "repo": "fishaudio/s2-pro",
+        "revision": "1de9996b6be38b745688de084d87a5633f714e4e",
+        "licence": "fish-audio-research-license",
+        "params": 4561852416,
+        "params_source": "safetensors total in the API answer"
+      },
+      "artifacts": {
+        "bridge": {
+          "name": "fishaudio/s2-pro",
+          "source": "https://huggingface.co/api/models/fishaudio/s2-pro?blobs=true",
+          "revision": "1de9996b6be38b745688de084d87a5633f714e4e",
+          "licence": "fish-audio-research-license",
+          "download_bytes": 11011629649
+        }
+      }
+    },
+    "aa-whisper-large-v3-turbo": {
+      "card": {
+        "repo": "openai/whisper-large-v3-turbo",
+        "revision": "41f01f3fe87f28c78e2fbf8b568835947dd65ed9",
+        "licence": "mit",
+        "params": 808878080,
+        "params_source": "safetensors total in the API answer"
+      },
+      "artifacts": {
+        "bridge": {
+          "name": "openai/whisper-large-v3-turbo",
+          "source": "https://huggingface.co/api/models/openai/whisper-large-v3-turbo?blobs=true",
+          "revision": "41f01f3fe87f28c78e2fbf8b568835947dd65ed9",
+          "licence": "mit",
+          "download_bytes": 1622466054
+        }
+      }
+    },
+    "aa-wan21-t2v-13b": {
+      "card": {
+        "repo": "Wan-AI/Wan2.1-T2V-1.3B",
+        "revision": "37ec512624d61f7aa208f7ea8140a131f93afc9a",
+        "licence": "apache-2.0",
+        "params": 1418996800,
+        "params_source": "safetensors total in the API answer"
+      },
+      "artifacts": {
+        "bridge": {
+          "name": "Comfy-Org/Wan-2.1",
+          "source": "https://huggingface.co/api/models/Comfy-Org/Wan-2.1?blobs=true",
+          "revision": "ddc3310a3aea914622253a6ef0f14b114ef62f3d",
+          "licence": "apache-2.0",
+          "files": {
+            "split_files/diffusion_models/wan2.1_t2v_1.3B_bf16.safetensors": 2838104528,
+            "split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors": 6735906897,
+            "split_files/vae/wan_2.1_vae.safetensors": 253815318
+          },
+          "download_bytes": 9827826743
+        }
+      }
+    },
+    "aa-wan22-14b-video": {
+      "card": {
+        "repo": "Wan-AI/Wan2.2-T2V-A14B",
+        "revision": "c8c270b13ee05bfa474194ac9fb07a5868a97cea",
+        "licence": "apache-2.0",
+        "params": 27000000000,
+        "params_source": "the model card's text (14B active per step)"
+      },
+      "artifacts": {
+        "bridge": {
+          "name": "Comfy-Org/Wan-2.2",
+          "source": "https://huggingface.co/api/models/Comfy-Org/Wan-2.2?blobs=true",
+          "revision": "5df3a4a3ed0628002308022198249dbbbd045d09",
+          "licence": "apache-2.0",
+          "files": {
+            "split_files/diffusion_models/wan2.2_t2v_high_noise_14B_fp8_scaled.safetensors": 14293923632,
+            "split_files/diffusion_models/wan2.2_t2v_low_noise_14B_fp8_scaled.safetensors": 14293923632,
+            "split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors": 6735906897,
+            "split_files/vae/wan_2.1_vae.safetensors": 253815318
+          },
+          "download_bytes": 35577569479
+        }
+      }
+    }
+  },
+  "rejected": {
+    "qwen4:72b": "registry.ollama.ai answered 404 MANIFEST_UNKNOWN",
+    "Qwen/Qwen4-72B": "huggingface.co answered 401, its answer to an anonymous reader for a missing or private repository",
+    "mlx-community/Qwen4-72B-4bit": "huggingface.co answered 401, its answer to an anonymous reader for a missing or private repository",
+    "Qwen/Qwen3.5-4B-GGUF": "huggingface.co answered 401, its answer to an anonymous reader for a missing or private repository",
+    "mlx-community/Muse-Glimmer-1.5-30B-4bit": "huggingface.co answered 401, its answer to an anonymous reader for a missing or private repository",
+    "ggml-org/gemma-4-E4B-it-GGUF:Q4_K_M": "the repository has no model file at Q4_K_M",
+    "unsloth/Muse-Glimmer-1.5-30B-GGUF:Q4_K_M": "the repository has no model file at Q4_K_M",
+    "muse-glimmer:30b": "serves Muse Glimmer 1.0: its projector layer f48b452316f9 is the mmproj file of meta-models/Muse-Glimmer-30B-GGUF",
+    "Qwen/Qwen3.5-9B": "BF16 weights: the repository is 18.0 GiB",
+    "google/gemma-4-26B-A4B-it": "BF16 weights: the repository is 48.1 GiB",
+    "meta-models/Muse-Glimmer-1.5-30B": "BF16 weights: the repository is 55.5 GiB",
+    "Qwen/Qwen4-35B-A3B": "BF16 weights: the repository is 105.9 GiB",
+    "Qwen/Qwen2.5-Coder-32B-Instruct": "BF16 weights: the repository is 61.0 GiB",
+    "mlx-community/Qwen4-35B-A3B-4bit": "its card says it was made and tested with an unmerged mlx-lm pull request (2141)"
+  }
+}

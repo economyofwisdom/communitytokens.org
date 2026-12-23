@@ -23,7 +23,7 @@ func TestRefreshFromArtificialAnalysis(t *testing.T) {
 			]}`))
 		case "/media/text-to-image/models/free":
 			_, _ = w.Write([]byte(`{"data":[
-				{"id":"aa-201","name":"FLUX 3.1 Image (Fast)","slug":"flux-3.1-fast","open_weights":true,"creator":"Black Forest Labs","elo":1265.5}
+				{"id":"aa-201","name":"FLUX.1 [schnell]","slug":"flux-1-schnell","open_weights":true,"creator":"Black Forest Labs","elo":1265.5}
 			]}`))
 		default:
 			http.Error(w, "pro tier only", http.StatusForbidden)
@@ -70,6 +70,44 @@ func TestRefreshFromArtificialAnalysis(t *testing.T) {
 	md := FormatRefreshMarkdown(res)
 	if !strings.Contains(md, "New Open Frontier 50B") || !strings.Contains(md, "86.40") {
 		t.Fatalf("markdown missing expected details:\n%s", md)
+	}
+}
+
+// TestRefreshKeepsScoresOfOtherLicencesOut checks that a refresh leaves an entry alone when the
+// scoreboard holds a relative of its model under another licence, or another version of it.
+func TestRefreshKeepsScoresOfOtherLicencesOut(t *testing.T) {
+	base, err := DefaultCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	scoreboard := func(modality, body string) []AAModel {
+		models, err := parseAAModelsJSON([]byte(body), modality, "test scoreboard")
+		if err != nil || len(models) == 0 {
+			t.Fatalf("%s scoreboard = %v, %v", modality, models, err)
+		}
+		return models
+	}
+
+	for _, relatives := range [][]AAModel{
+		scoreboard("images", `[{"name":"FLUX.1 [dev]","slug":"flux-1-dev","open_weights":true,"elo":1300},
+			{"name":"FLUX 3.1 [klein]","slug":"flux-3-1-klein","open_weights":true,"elo":1290}]`),
+		scoreboard("speech", `[{"name":"Fish Audio S1 mini","slug":"fish-audio-s1-mini","open_weights":true,"elo":1200}]`),
+		scoreboard("language", `[{"name":"Muse Glimmer 30B","slug":"muse-glimmer-30b","open_weights":true,"intelligence_index":6}]`),
+	} {
+		_, updated, unmapped := MergeArtificialAnalysis(base, relatives, "2026-12-23")
+		if len(updated) != 0 || len(unmapped) != len(relatives) {
+			t.Errorf("updated = %v, unmapped = %+v, want no entry updated from %+v", updated, unmapped, relatives)
+		}
+	}
+
+	for _, own := range [][]AAModel{
+		scoreboard("images", `[{"name":"FLUX.1 [schnell]","slug":"flux-1-schnell","open_weights":true,"elo":1100}]`),
+		scoreboard("speech", `[{"name":"Fish Audio S2 Pro","slug":"fish-audio-s2-pro","open_weights":true,"elo":1150}]`),
+		scoreboard("language", `[{"name":"Muse Glimmer 1.5 (xhigh)","slug":"muse-glimmer-1-5","open_weights":true,"intelligence_index":34}]`),
+	} {
+		if _, updated, _ := MergeArtificialAnalysis(base, own, "2026-12-23"); len(updated) != 1 {
+			t.Errorf("updated = %v, want the entry of %+v alone", updated, own)
+		}
 	}
 }
 

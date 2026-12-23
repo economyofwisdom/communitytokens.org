@@ -47,8 +47,8 @@ go run ./cmd/ct-profile --os "macOS 15.7" --arch arm64 --chip "Apple M2 Max" --m
 # Example: Linux dual RTX 4090 (48 GB discrete VRAM)
 go run ./cmd/ct-profile --os "Ubuntu 24.04" --arch amd64 --chip "AMD Threadripper" --memory-gb 128 --gpu "2× NVIDIA GeForce RTX 4090 (24 GB)" --gpu-vendor nvidia --gpu-count 2 --vram-gb 48
 
-# Example: Windows RTX 3060 (12 GB VRAM) filtered to image generation
-go run ./cmd/ct-profile --os "Windows 11" --arch amd64 --memory-gb 32 --gpu "NVIDIA GeForce RTX 3060 (12 GB)" --gpu-vendor nvidia --vram-gb 12 --modality images
+# Example: Windows RTX 4060 Ti (16 GB VRAM) filtered to image generation
+go run ./cmd/ct-profile --os "Windows 11" --arch amd64 --memory-gb 32 --gpu "NVIDIA GeForce RTX 4060 Ti (16 GB)" --gpu-vendor nvidia --vram-gb 16 --modality images
 ```
 
 ## Step 3: Fleet-aware recommendations (active compute providers)
@@ -72,7 +72,7 @@ curl -fsS -H "Authorization: Bearer $CT_OWNER_KEY" \
 New open-weights models and faster inference backends ship every week (for example Meta **Muse Glimmer 1.5 30B**, Apache-2.0, multimodal text+image+video, 1M context, fitting a single 24–32 GB GPU or 32–48 GB unified-memory Mac in 4-bit quantization). Follow this repeatable loop whenever refreshing the network or when `catalog_warning` flags a snapshot older than 30 days:
 
 1. **Research public scoreboards:** query Artificial Analysis (`https://artificialanalysis.ai/api/v2` and open-weights leaderboards across Language/Coding, Multimodal, Image Arena, Speech Arena, Speech-to-Text AA-WER and Video Arena) to identify newly released open-weights leaders in each hardware memory tier (4–8 GB, 10–14 GB, 16–24 GB, 26–40 GB, 44–96+ GB).
-2. **Verify local runnability & footprint:** check official Hugging Face repos, Ollama library, MLX community checkpoints, `llama.cpp` GGUFs and vLLM support. Record exact licence, total/active parameters, quantization, minimum and recommended memory (including KV-cache headroom), and working runner commands — never guess memory figures.
+2. **Verify local runnability & footprint:** check official Hugging Face repos, Ollama library, MLX community checkpoints, `llama.cpp` GGUFs and vLLM support. Record exact licence, total/active parameters, quantization, minimum and recommended memory (including KV-cache headroom), and working runner commands — never guess memory figures. Copy each artifact's name, source and download size, and the model card's licence, into `internal/recommend/testdata/catalog-facts.json` with the date you read them. `min_memory_gb` holds the largest download a command names, and the tests compare every entry with those facts.
 3. **Update & validate the catalog:** run the automated refresh CLI (`ARTIFICIAL_ANALYSIS_API_KEY=<key> go run ./cmd/ct-catalog-refresh`) or let `.github/workflows/refresh-catalog.yml` open a weekly PR updating verified scores and listing newly detected unmapped open-weights leaders. Test any local edits with `go run ./cmd/ct-profile --catalog /path/to/catalog.json` and `go test -race ./internal/recommend/...`.
 4. **Roll out to compute providers:** match each newly added or upgraded box to the optimal backend + model for its tier and live fleet gaps (`GET /api/boxes/{name}/recommendations`), verify TTFT and decode speed on live hardware, and announce the new frontier capability on the network.
 

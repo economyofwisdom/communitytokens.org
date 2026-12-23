@@ -59,6 +59,7 @@ type ModelEntry struct {
 	ScoreboardMetric    string            `json:"scoreboard_metric"`
 	ScoreboardURL       string            `json:"scoreboard_url"`
 	RunnerCommands      map[string]string `json:"runner_commands"`
+	RunnerNotes         map[string]string `json:"runner_notes,omitempty"` // what a command needs beyond its runner, by the same key
 }
 
 // DefaultCatalog parses and validates the embedded Artificial Analysis open-weights snapshot.

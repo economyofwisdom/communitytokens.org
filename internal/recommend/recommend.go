@@ -33,6 +33,7 @@ type ModelPick struct {
 	ScoreboardMetric    string            `json:"scoreboard_metric"`
 	ScoreboardURL       string            `json:"scoreboard_url"`
 	RunnerCommands      map[string]string `json:"runner_commands"`
+	RunnerNotes         map[string]string `json:"runner_notes,omitempty"`
 	Reason              string            `json:"reason"`
 	FleetGap            bool              `json:"fleet_gap,omitempty"`
 	score               int
@@ -209,6 +210,7 @@ func recommendForModality(class MachineClass, cat Catalog, mod string, fleet map
 			ScoreboardMetric:    m.ScoreboardMetric,
 			ScoreboardURL:       m.ScoreboardURL,
 			RunnerCommands:      m.RunnerCommands,
+			RunnerNotes:         m.RunnerNotes,
 			Reason:              reason,
 			FleetGap:            rec.FleetGap,
 			score:               score,
@@ -253,6 +255,34 @@ func buildRecommendedFocus(class MachineClass, mods []ModalityRecommendation, be
 	return "Serve a specialized single-modality model matched to this machine's usable memory budget."
 }
 
+// pickRunner returns the runner_commands key of the command to print for p, and a note for the
+// reader when there is one. Backends are tried in the report's order, which starts with the
+// primary, so the choice is fixed and names an engine recommended for this computer. A media
+// bridge entry names no engine of its own, so it serves when the report lists no media backend.
+func pickRunner(backends []BackendPick, modality string, p ModelPick) (runner, note string) {
+	first := ""
+	for _, be := range backends {
+		if be.Runner == "" || !slices.Contains(be.Modalities, modality) {
+			continue
+		}
+		if first == "" {
+			first = be.Name
+		}
+		if p.RunnerCommands[be.Runner] == "" {
+			continue
+		}
+		note = p.RunnerNotes[be.Runner]
+		if be.Name != first {
+			note = strings.TrimSuffix(fmt.Sprintf("the catalog has no %s command for this model; %s", first, note), "; ")
+		}
+		return be.Runner, note
+	}
+	if p.RunnerCommands["bridge"] != "" {
+		return "bridge", ""
+	}
+	return "", "the catalog has no command for this model on the backends above"
+}
+
 // FormatText formats a Report for terminal output.
 func FormatText(r Report) string {
 	var b strings.Builder
@@ -287,9 +317,12 @@ func FormatText(r Report) string {
 		}
 		fmt.Fprintf(&b, "  - %-14s %s (%s, %d GB min, %s)%s\n",
 			m.Modality+":", m.Top.Name, m.Top.Quantization, m.Top.MinMemoryGB, m.Top.Headroom, gapTag)
-		for runner, cmd := range m.Top.RunnerCommands {
-			fmt.Fprintf(&b, "      %s: %s\n", runner, cmd)
-			break
+		runner, note := pickRunner(r.Backends, m.Modality, *m.Top)
+		if runner != "" {
+			fmt.Fprintf(&b, "      %s: %s\n", runner, m.Top.RunnerCommands[runner])
+		}
+		if note != "" {
+			fmt.Fprintf(&b, "      note: %s\n", note)
 		}
 	}
 	return b.String()

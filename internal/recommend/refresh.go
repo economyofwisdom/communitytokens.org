@@ -445,7 +445,7 @@ func FormatRefreshMarkdown(r RefreshResult) string {
 
 	if len(r.UnmappedLeaders) > 0 {
 		fmt.Fprintf(&b, "\n### New top open-weights models without a local recipe yet\n\n")
-		fmt.Fprintf(&b, "Review these leaders from Artificial Analysis and add verified quantization and runner recipes to `internal/recommend/catalog.json` when local engines support them:\n\n")
+		fmt.Fprintf(&b, "Review these leaders from Artificial Analysis and add verified quantization and runner recipes to `internal/recommend/catalog.json`, with the registry and Hugging Face facts in `internal/recommend/testdata/catalog-facts.json`, when local engines support them:\n\n")
 		for _, m := range r.UnmappedLeaders {
 			fmt.Fprintf(&b, "- **%s** (`%s`, %s, score %.2f, id `%s`)\n", m.Name, m.Modality, m.Creator, m.Score, m.ID)
 		}

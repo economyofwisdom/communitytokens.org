@@ -130,6 +130,21 @@ Start a local model (Ollama, LM Studio, vLLM or llama-server), get a one-time co
 curl -fsSL https://communitytokens.org/install.sh | sh -s -- CODE
 ```
 
+The command names the agent's version and commit, and checks the agent against the SHA-256 the build stamped into `install.sh` ([ADR 0046](docs/adr/0046-install-sh-carries-the-checksums-of-the-release-it-names.md)). The site serves both, so this command trusts the site.
+
+**From a release.** To trust a [GitHub release](https://github.com/economyofwisdom/communitytokens.org/releases) instead, take `install.sh` from it, check it against the release's `SHA256SUMS`, read it, then run it. Its agent comes from the same release. Replace `vX.Y.Z` with the release's tag:
+
+```sh
+mkdir ct-install && cd ct-install
+base=https://github.com/economyofwisdom/communitytokens.org/releases/download/vX.Y.Z
+curl -fsSL -O "${base}/install.sh" -O "${base}/SHA256SUMS"
+grep '  install.sh$' SHA256SUMS | shasum -a 256 -c -   # or sha256sum -c -
+less install.sh
+sh install.sh CODE
+```
+
+With [gh](https://cli.github.com) 2.49.0 or later, `gh attestation verify install.sh -R economyofwisdom/communitytokens.org --signer-workflow economyofwisdom/communitytokens.org/.github/workflows/release.yml` also checks that the release workflow of this repository built it.
+
 **Instructions for Windows:** see [docs/windows.md](docs/windows.md) for Windows 10/11 PowerShell setup.
 
 ---

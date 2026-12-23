@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -15,7 +16,8 @@ import (
 
 // StubEngine is an Ollama for tests only: it answers Ollama's detection calls with replies
 // captured from Ollama 0.40.21, and streams a fixed answer on /v1/chat/completions in Ollama's
-// OpenAI chunk shape and on /api/chat in its native NDJSON shape. It answers the agent's keep-alive
+// OpenAI chunk shape and on /api/chat in its native NDJSON shape, and answers /v1/embeddings for a
+// model whose /api/show lists the embedding capability. It answers the agent's keep-alive
 // refresh, POST /api/generate with no prompt, as Ollama does. The product never uses it.
 type StubEngine struct {
 	URL string
@@ -57,6 +59,7 @@ type StubEngine struct {
 	show      map[string][]byte
 	mu        sync.Mutex
 	requests  []StubRequest
+	embeds    []StubRequest
 	refreshes []map[string]any
 }
 
@@ -95,6 +98,7 @@ func NewStubEngine(tags []byte, show map[string][]byte) *StubEngine {
 	m.HandleFunc("POST /v1/chat/completions", e.chat)
 	m.HandleFunc("POST /api/chat", e.nativeChat)
 	m.HandleFunc("POST /api/generate", e.generate)
+	m.HandleFunc("POST /v1/embeddings", e.embeddings)
 	e.srv = httptest.NewServer(m)
 	e.URL = e.srv.URL
 	return e
@@ -111,6 +115,53 @@ func (e *StubEngine) Requests() []StubRequest {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return append([]StubRequest(nil), e.requests...)
+}
+
+// Embeddings returns the POST /v1/embeddings requests received so far.
+func (e *StubEngine) Embeddings() []StubRequest {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]StubRequest(nil), e.embeds...)
+}
+
+// embeddings is Ollama's OpenAI-compatible POST /v1/embeddings: one vector per input, in the
+// order given, and a usage report with prompt_tokens and total_tokens, StubPromptTokens for the
+// whole call. A model whose /api/show capabilities lack "embedding" gets the 400 Ollama gives a
+// model that cannot embed.
+func (e *StubEngine) embeddings(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	e.mu.Lock()
+	e.embeds = append(e.embeds, StubRequest{Path: r.URL.Path, Header: r.Header.Clone(), Body: body})
+	e.mu.Unlock()
+	var req struct {
+		Model string          `json:"model"`
+		Input json.RawMessage `json:"input"`
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.Unmarshal(body, &req); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"error":{"message":"invalid body","type":"invalid_request_error"}}`)
+		return
+	}
+	var show struct {
+		Capabilities []string `json:"capabilities"`
+	}
+	if b, ok := e.show[req.Model]; !ok || json.Unmarshal(b, &show) != nil || !slices.Contains(show.Capabilities, "embedding") {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"error":{"message":"this model does not support embeddings","type":"api_error"}}`)
+		return
+	}
+	n := 1
+	var batch []json.RawMessage
+	if json.Unmarshal(req.Input, &batch) == nil {
+		n = len(batch)
+	}
+	data := make([]any, 0, n)
+	for i := range n {
+		data = append(data, map[string]any{"object": "embedding", "index": i, "embedding": []float64{0.125, -0.25, 0.5}})
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": data, "model": req.Model,
+		"usage": map[string]int{"prompt_tokens": StubPromptTokens, "total_tokens": StubPromptTokens}})
 }
 
 // Refreshes returns the bodies of the POST /api/generate calls received so far, decoded: the

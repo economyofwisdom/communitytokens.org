@@ -369,6 +369,7 @@ window.CT = (function () {
 
   // Modality stickers derived from a box's advertised capabilities (chat, images, speech,
   // transcriptions, videos). An older agent with no reported capabilities defaults to chat.
+  // Embeddings has no sticker; a box that reports it alone shows none.
   const STICKER_ID = /^modality-[a-z0-9-]+$/;
   const STICKER_IMG = /^\/img\/badges\/modality-[a-z0-9-]+(@[24]x)?\.png$/;
   const MODALITY_STICKERS = [
@@ -417,7 +418,7 @@ window.CT = (function () {
       image_4x: "/img/badges/modality-video@4x.png",
     },
   ];
-  const KNOWN_CAPS = new Set(["chat", "images", "speech", "transcriptions", "videos"]);
+  const KNOWN_CAPS = new Set(["chat", "images", "speech", "transcriptions", "videos", "embeddings"]);
 
   function validSticker(s) {
     return !!s && STICKER_ID.test(s.id) && typeof s.label === "string" && typeof s.alt === "string" &&

@@ -593,6 +593,8 @@ func capabilityForPath(path string) string {
 		return "transcriptions"
 	case pathVideos:
 		return "videos"
+	case pathEmbeddings:
+		return proto.CapEmbeddings
 	default:
 		return ""
 	}

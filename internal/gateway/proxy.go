@@ -37,6 +37,8 @@ const (
 	perMinuteCeiling = 10000    // highest per-minute limit admin rate-limit takes
 	perDayCeiling    = 1000000  // highest per-day limit admin rate-limit takes
 
+	MaxEmbeddingInputs = 2048 // the most inputs one /v1/embeddings call takes, OpenAI's own limit
+
 	capTTL = 2 * time.Second // the token limits are read from the database at most once in this time
 
 	pathModels              = "/v1/models"
@@ -45,6 +47,7 @@ const (
 	pathAudioSpeech         = "/v1/audio/speech"
 	pathAudioTranscriptions = "/v1/audio/transcriptions"
 	pathVideos              = "/v1/videos"
+	pathEmbeddings          = "/v1/embeddings"
 )
 
 // ErrTooLarge is ShapeRequest's error for a body over MaxBody.
@@ -57,7 +60,8 @@ func validBoxName(s string) bool { return len(s) >= 3 && len(s) <= 32 && boxName
 // Proxy serves each box's OpenAI-compatible API at <box>.<Domain>: it checks the consumer's key
 // and limits, shapes or checks the request, relays it through the hub, and writes one ledger row
 // per call. GET /v1/models is answered from the box's card; POST /v1/chat/completions,
-// /v1/images/generations, /v1/audio/speech, and /v1/audio/transcriptions are relayed to the agent.
+// /v1/images/generations, /v1/audio/speech, /v1/audio/transcriptions, /v1/videos and
+// /v1/embeddings are relayed to the agent.
 type Proxy struct {
 	Domain      string // box hosts are <box>.<Domain>
 	AllowOrigin string // the landing page, which calls boxes from the browser
@@ -384,7 +388,7 @@ const errMsgSessionEnded = "session ended: get a new key"
 
 func isRelayedPath(path string) bool {
 	switch path {
-	case pathChatCompletions, pathImagesGenerations, pathAudioSpeech, pathAudioTranscriptions, pathVideos:
+	case pathChatCompletions, pathImagesGenerations, pathAudioSpeech, pathAudioTranscriptions, pathVideos, pathEmbeddings:
 		return true
 	}
 	return false
@@ -450,6 +454,13 @@ func (p *Proxy) prepareRelay(sctx context.Context, r *http.Request, box string, 
 			Header: map[string]string{"Content-Type": ct}}, model, false, extractRequestMedia(r.URL.Path, ct, body), nil
 	case pathVideos:
 		shaped, model, err := ShapeVideoRequest(body, shared)
+		if err != nil {
+			return proto.Frame{}, "", false, requestMedia{}, err
+		}
+		return proto.Frame{Method: r.Method, Path: r.URL.Path, Body: shaped,
+			Header: map[string]string{"Content-Type": "application/json"}}, model, false, requestMedia{path: r.URL.Path}, nil
+	case pathEmbeddings:
+		shaped, model, err := ShapeEmbeddingsRequest(body, shared)
 		if err != nil {
 			return proto.Frame{}, "", false, requestMedia{}, err
 		}
@@ -661,6 +672,8 @@ func allowedResponseType(path, mt string) bool {
 		case "application/json", "text/event-stream", "video/mp4", "video/webm", "video/quicktime", "application/octet-stream":
 			return true
 		}
+	case pathEmbeddings:
+		return mt == "application/json"
 	default:
 		if _, isContent, ok := proto.ValidVideoJobPath(path); ok {
 			if isContent {
@@ -699,6 +712,7 @@ type meter struct {
 	skip           bool      // the current line or JSON body is too long and is being skipped
 	body           []byte    // a JSON response, read for usage/media counts when it ends
 	head           []byte    // first wavHeaderLimit bytes of a binary audio response for RIFF/WAVE header parsing
+	tail           []byte    // last usageTailLimit bytes of a JSON embeddings answer, for its usage past the buffer
 	images         imageKeys
 	respBytes      int64
 	usage          *usageReport
@@ -730,6 +744,9 @@ func (m *meter) feed(b []byte) {
 	}
 	if !m.sse {
 		if m.jsonBody {
+			if m.req.path == pathEmbeddings {
+				m.tail = keepTail(m.tail, b)
+			}
 			if !m.skip {
 				m.body = append(m.body, b...)
 				if len(m.body) > maxLine {
@@ -797,6 +814,43 @@ func (m *meter) sseLine(line []byte, at time.Time) {
 	}
 }
 
+// usageTailLimit is how much of the end of a JSON embeddings answer the meter keeps. A batch's
+// vectors can run far past the buffer (maxLine), and the usage report comes after them: Ollama,
+// vLLM and llama-server all write "usage" after "data".
+const usageTailLimit = 4096
+
+// keepTail appends b to tail and keeps the last usageTailLimit bytes.
+func keepTail(tail, b []byte) []byte {
+	if len(b) >= usageTailLimit {
+		return append(tail[:0], b[len(b)-usageTailLimit:]...)
+	}
+	tail = append(tail, b...)
+	if over := len(tail) - usageTailLimit; over > 0 {
+		tail = append(tail[:0], tail[over:]...)
+	}
+	return tail
+}
+
+// tailUsage reads the usage report at the end of a JSON answer: the object after the last
+// "usage" key in tail. A quoted "usage" followed by a colon is a key, since a string value is
+// followed by a comma or a closing bracket. Nil when tail holds no such object whole.
+func tailUsage(tail []byte) *usageReport {
+	const key = `"usage"`
+	i := bytes.LastIndex(tail, []byte(key))
+	if i < 0 {
+		return nil
+	}
+	rest, ok := bytes.CutPrefix(bytes.TrimSpace(tail[i+len(key):]), []byte(":"))
+	if !ok {
+		return nil
+	}
+	var u usageReport
+	if json.NewDecoder(bytes.NewReader(rest)).Decode(&u) != nil {
+		return nil
+	}
+	return &u
+}
+
 // msSince is t's time after start in whole milliseconds, or nil when t is zero.
 func msSince(start, t time.Time) *int {
 	if t.IsZero() {
@@ -852,6 +906,9 @@ func (m *meter) tokens() (prompt, completion *int) {
 		if json.Unmarshal(m.body, &v) == nil && v.Usage != nil {
 			m.usage = v.Usage
 		}
+	}
+	if m.jsonBody && m.body == nil && m.skip && m.tail != nil {
+		m.usage = tailUsage(m.tail)
 	}
 	if m.usage == nil {
 		return nil, nil
@@ -1146,6 +1203,48 @@ func ShapeVideoRequest(body []byte, shared []proto.Model) ([]byte, string, error
 	_, model, err := checkJSONModel(body, shared)
 	if err != nil {
 		return nil, "", err
+	}
+	return body, model, nil
+}
+
+// ShapeEmbeddingsRequest validates a POST /v1/embeddings body: it requires a shared model spelled
+// once as "model" within MaxBody, and an "input" spelled exactly so (Ollama reads keys without
+// regard to case) that is a string or an array of 1 to MaxEmbeddingInputs items. An array of
+// numbers is one tokenized input. Valid bodies are returned unchanged, so engine options such as
+// encoding_format and dimensions pass through.
+func ShapeEmbeddingsRequest(body []byte, shared []proto.Model) ([]byte, string, error) {
+	req, model, err := checkJSONModel(body, shared)
+	if err != nil {
+		return nil, "", err
+	}
+	for _, k := range slices.Sorted(maps.Keys(req)) {
+		if k != "input" && strings.EqualFold(k, "input") {
+			return nil, "", fmt.Errorf("key %q must be spelled %q", k, "input")
+		}
+	}
+	raw := bytes.TrimSpace(req["input"])
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return nil, "", errors.New("input is required")
+	}
+	switch raw[0] {
+	case '"':
+		return body, model, nil
+	case '[':
+	default:
+		return nil, "", errors.New("input must be a string or an array")
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return nil, "", errors.New("input must be a string or an array")
+	}
+	if len(items) == 0 {
+		return nil, "", errors.New("input must hold at least one item")
+	}
+	if first := bytes.TrimSpace(items[0]); len(first) > 0 && (first[0] == '-' || (first[0] >= '0' && first[0] <= '9')) {
+		return body, model, nil // one input as token ids
+	}
+	if len(items) > MaxEmbeddingInputs {
+		return nil, "", fmt.Errorf("input must hold at most %d items", MaxEmbeddingInputs)
 	}
 	return body, model, nil
 }

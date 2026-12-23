@@ -3,9 +3,9 @@
 // Enroll trades the enrollment code from communitytokens.org for the box's token once the producer
 // confirms in the browser. Run keeps one outbound websocket to the gateway and relays only
 // GET /v1/models, POST /v1/chat/completions, POST /v1/images/generations, POST /v1/audio/speech,
-// POST /v1/audio/transcriptions, POST /v1/videos, GET /v1/videos/{id}, and
-// GET /v1/videos/{id}/content, for the shared models only, to the engine on loopback. Every other
-// path and address on the computer stays unreachable through it.
+// POST /v1/audio/transcriptions, POST /v1/videos, GET /v1/videos/{id},
+// GET /v1/videos/{id}/content, and POST /v1/embeddings, for the shared models only, to the engine
+// on loopback. Every other path and address on the computer stays unreachable through it.
 package agent
 
 import (
@@ -44,7 +44,7 @@ import (
 // scripts/build.sh stamps both with
 // -ldflags "-X github.com/past5/communitytokens.org/internal/agent.Version=... -X ...agent.Revision=...".
 var (
-	Version  = "0.1.17"
+	Version  = "0.1.18"
 	Revision = "dev"
 )
 
@@ -200,7 +200,7 @@ type shareSummary struct {
 // opt-in flags are named beside their values.
 func shareSummaryLines(s shareSummary, live bool) []string {
 	eps := proto.NormalizeCapabilities(s.AllowEndpoints)
-	endpoints := "all (chat, images, speech, transcriptions, videos)"
+	endpoints := "all (chat, images, speech, transcriptions, videos, embeddings)"
 	if len(eps) > 0 {
 		endpoints = strings.Join(eps, ", ")
 	}
@@ -300,7 +300,7 @@ type Env struct {
 	// configure or run), overriding a saved Config.AllowTools value.
 	AllowToolsSet bool
 	// AllowEndpoints restricts which endpoints ct-agent relays (subset of chat, images, speech,
-	// transcriptions, videos). Empty means allow every endpoint detected on the engine.
+	// transcriptions, videos, embeddings). Empty means allow every endpoint detected on the engine.
 	AllowEndpoints []string
 	// AllowEndpointsSet records that AllowEndpoints was explicitly passed, overriding Config.AllowEndpoints.
 	AllowEndpointsSet bool
@@ -980,7 +980,7 @@ func Enroll(ctx context.Context, env Env, code, server, model string) error {
 	}, false) {
 		env.printf("%s\n", line)
 	}
-	caps := filterCapabilities(engine.ProbeCapabilities(ctx, client, info), allowEndpoints)
+	caps := boxCapabilities(engine.ProbeCapabilities(ctx, client, info), chosen, allowEndpoints)
 	card := proto.Card{Hostname: host, Hardware: hwInfo, Engine: info, Models: chosen, AgentVersion: Version, Capabilities: caps, AllowTools: allowTools, VouchedOnly: vouchedOnly}
 	body := map[string]any{"code": code, "card": card}
 	switch {
@@ -1502,7 +1502,8 @@ func (r *runner) prepare(ctx context.Context) error {
 	if keep != "" {
 		r.say("%s: loads once connected and stays loaded while idle (--no-preload turns this off)", keep)
 	}
-	caps := filterCapabilities(engine.ProbeCapabilities(ctx, client, info), allowEndpoints)
+	r.probed, r.allowEndpoints = engine.ProbeCapabilities(ctx, client, info), allowEndpoints
+	caps := boxCapabilities(r.probed, shared, allowEndpoints)
 	r.card = proto.Card{Hostname: env.Hostname(), Hardware: hwInfo, Engine: info, Models: shared, AgentVersion: Version,
 		Slots: env.Slots, Capabilities: caps, AllowTools: allowTools, VouchedOnly: vouchedOnly}
 	r.engineDown.Store(false)
@@ -1544,6 +1545,9 @@ type runner struct {
 	card   proto.Card
 	relay  *relay
 	mu     sync.Mutex // card's models, while a session reads the card and rescan replaces them
+	// probed is what engine.ProbeCapabilities found at prepare, and allowEndpoints the producer's
+	// allowlist then: a rescan works out the card's capabilities from them (boxCapabilities).
+	probed, allowEndpoints []string
 	// listDown records that the last rescan could not read the engine's models; only the rescan
 	// loop of the one session at a time touches it.
 	listDown bool
@@ -1766,6 +1770,7 @@ func (r *runner) rescan(ctx context.Context) bool {
 	r.relay.setShared(shared)
 	r.mu.Lock()
 	r.card.Models = shared
+	r.card.Capabilities = boxCapabilities(r.probed, shared, r.allowEndpoints)
 	r.mu.Unlock()
 	for _, m := range old {
 		if !slices.Contains(modelNames(shared), m.Name) {
@@ -2182,6 +2187,25 @@ type relay struct {
 	keptAt     map[string]time.Time // model: when Ollama last took its keep-alive from the agent
 }
 
+// boxCapabilities is what the card advertises: probed, the endpoints the engine serves
+// (engine.ProbeCapabilities), and those the shared models declare (proto.Model.Capabilities), cut
+// to the producer's allowlist. When every shared model declares what it does and none declares
+// chat, as for a box that shares embedding models alone, chat is left out: no shared model
+// answers it. Run works it out again when a rescan changes the shared models.
+func boxCapabilities(probed []string, shared []proto.Model, allow []string) []string {
+	caps := slices.Clone(probed)
+	declaredAll, chat := len(shared) > 0, false
+	for _, m := range shared {
+		caps = append(caps, m.Capabilities...)
+		declaredAll = declaredAll && len(m.Capabilities) > 0
+		chat = chat || slices.Contains(m.Capabilities, proto.CapChat)
+	}
+	if declaredAll && !chat {
+		caps = slices.DeleteFunc(caps, func(c string) bool { return c == proto.CapChat })
+	}
+	return filterCapabilities(proto.NormalizeCapabilities(caps), allow)
+}
+
 // filterCapabilities intersects probed capabilities with a producer's endpoint allowlist.
 // When allow is empty, probed is returned unchanged. When probed is empty, nil is returned
 // so the agent never advertises endpoints the engine did not report.
@@ -2218,6 +2242,8 @@ func endpointCapability(path string) string {
 		return proto.CapTranscriptions
 	case "/v1/videos":
 		return proto.CapVideos
+	case "/v1/embeddings":
+		return proto.CapEmbeddings
 	default:
 		if _, _, ok := proto.ValidVideoJobPath(path); ok {
 			return proto.CapVideos
@@ -2289,6 +2315,8 @@ func (rl *relay) serve(ctx context.Context, send func(proto.Frame) error, req pr
 		rl.forwardMethod(ctx, send, req.ID, http.MethodGet, req.Path, "", nil, req.Path, "")
 	case req.Method == http.MethodPost && req.Path == "/v1/audio/transcriptions":
 		rl.transcription(ctx, send, req)
+	case req.Method == http.MethodPost && req.Path == "/v1/embeddings":
+		rl.embeddings(ctx, send, req)
 	default:
 		rl.say("refused %q %q: endpoint not shared", req.Method, req.Path)
 		reply(send, req.ID, http.StatusNotFound, "not found")
@@ -2471,6 +2499,16 @@ func (rl *relay) jsonPost(ctx context.Context, send func(proto.Frame) error, req
 		return
 	}
 	rl.forward(ctx, send, req.ID, req.Path, "application/json", req.Body, model+" ("+req.Path+")", model)
+}
+
+// embeddings relays POST /v1/embeddings for a shared model with the body unchanged. It keeps no
+// model loaded: Ollama's keep-alive refresh, POST /api/generate, refuses an embedding model.
+func (rl *relay) embeddings(ctx context.Context, send func(proto.Frame) error, req proto.Frame) {
+	_, model, ok := rl.checkSharedJSON(ctx, send, req)
+	if !ok {
+		return
+	}
+	rl.forward(ctx, send, req.ID, req.Path, "application/json", req.Body, model+" ("+req.Path+")", "")
 }
 
 // transcription relays multipart/form-data POST /v1/audio/transcriptions for a shared model,

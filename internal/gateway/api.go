@@ -806,13 +806,14 @@ func capabilitiesOf(caps []string) []string {
 
 // capabilitiesForCard normalizes a box's reported capabilities and strips false media endpoints
 // emitted by pre-fix agents probing engines whose global JSON body parser answers 415 on every
-// POST path (such as LM Studio, which serves chat and models only).
+// POST path (such as LM Studio, which serves chat, embeddings and models only). Embeddings stay:
+// only agents from 0.1.18 report them, and they probe LM Studio correctly.
 func capabilitiesForCard(c proto.Card) []string {
 	caps := capabilitiesOf(c.Capabilities)
 	if strings.EqualFold(strings.TrimSpace(c.Engine.Name), "LM Studio") {
 		out := make([]string, 0, len(caps))
 		for _, name := range caps {
-			if name == proto.CapChat {
+			if name == proto.CapChat || name == proto.CapEmbeddings {
 				out = append(out, name)
 			}
 		}

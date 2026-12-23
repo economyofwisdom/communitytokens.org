@@ -165,9 +165,9 @@ disabled box. The decision is ADR 0036.
 ## Per-key call limits
 
 Each consumer key gets 120 calls in any minute and 2,000 in any 24 hours by
-default. Calls to boxes count (chat, images, speech, transcriptions and videos), and
-so do a browser tab's chat calls and plugin tool calls. A key past either
-figure gets 429 "rate limit". The steward sets other figures, from a computer
+default. Calls to boxes count (chat, images, speech, transcriptions, videos and
+embeddings), and so do a browser tab's chat calls and plugin tool calls. A key
+past either figure gets 429 "rate limit". The steward sets other figures, from a computer
 with SSH to the host:
 
 ```

@@ -29,12 +29,15 @@ var stickersManifestJSON []byte
 
 var stickersManifest = mustParseStickers(stickersManifestJSON)
 
+// knownStickerCapabilities are the capabilities an agent reports. Embeddings has no sticker yet,
+// but a box that reports it alone is no text-chat box.
 var knownStickerCapabilities = map[string]bool{
 	"chat":           true,
 	"images":         true,
 	"speech":         true,
 	"transcriptions": true,
 	"videos":         true,
+	"embeddings":     true,
 }
 
 // Stickers returns every modality sticker in manifest order.

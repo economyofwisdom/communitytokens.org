@@ -40,7 +40,7 @@ flowchart LR
       subgraph serving["Serving path"]
         ws["WebSocket client<br/>coder/websocket v1.8.14"]
         codec["Frame codec<br/>JSON text frames,<br/>one writer at a time"]
-        allow["Request allowlist<br/>GET /v1/models, POST /v1/chat/completions,<br/>/v1/images/generations, /v1/audio/speech,<br/>/v1/audio/transcriptions, /v1/videos,<br/>GET /v1/videos/{id}, /v1/videos/{id}/content<br/>(shared models only)"]
+        allow["Request allowlist<br/>GET /v1/models, POST /v1/chat/completions,<br/>/v1/images/generations, /v1/audio/speech,<br/>/v1/audio/transcriptions, /v1/videos,<br/>/v1/embeddings,<br/>GET /v1/videos/{id}, /v1/videos/{id}/content<br/>(shared models only)"]
         pass["Ollama passthrough<br/>the engine's /v1 API"]
         native["Native chat translation<br/>to Ollama /api/chat,<br/>think false"]
         eclient["Engine client<br/>loopback IPs only,<br/>no proxy, no redirects"]
@@ -236,7 +236,7 @@ flowchart TB
 | `GET /v1/models`, which the gateway never sends | `GET <engine>/v1/models` | The answer keeps only entries whose `id` is a shared model; other fields stay | `internal/agent/agent.go:1614-1677`; `internal/gateway/proxy.go:322-323` |
 | `POST /v1/chat/completions`, model in the native map | `POST <engine>/api/chat`, body rebuilt | Body is a JSON object; `model` appears once, spelled `model`; the model is non-empty and shared; every field of the body is one the native chat carries (`uncarried` finds nothing) | `internal/agent/agent.go:1691-1715`, `:1820-1825`; `internal/agent/ollama_native.go:857-880` |
 | `POST /v1/chat/completions`, other shared models | `POST <engine>/v1/chat/completions`, body byte for byte, `Content-Type: application/json` | Same checks; a native model's chat comes here when its body holds a field the native chat drops, and the agent prints `request N: <model>, through Ollama's OpenAI-compatible API: the native chat cannot carry <what>`. `<what>` names a field the OpenAI or Ollama chat API defines, quoted (`"response_format"`, `"tool_choice"`), or a message's field (`a message's "name"`), or says `an image_url part` or `a content part`; any other key is `an unknown field` or `an unknown message field`, so no text a caller chose reaches the output | `internal/agent/agent.go:1820-1830`; `internal/agent/ollama_native.go:82-215` |
-| `POST /v1/images/generations`, `POST /v1/audio/speech`, `POST /v1/audio/transcriptions`, `POST /v1/videos`, `GET /v1/videos/{id}`, `GET /v1/videos/{id}/content` | Same method and path on `<engine>` | Allowed by `--allow-endpoints`; for `POST` calls, body names a shared model once (`model`); for `GET /v1/videos/{id}` and `/content`, job id is a single safe segment | `internal/agent/agent.go` |
+| `POST /v1/images/generations`, `POST /v1/audio/speech`, `POST /v1/audio/transcriptions`, `POST /v1/videos`, `POST /v1/embeddings`, `GET /v1/videos/{id}`, `GET /v1/videos/{id}/content` | Same method and path on `<engine>` | Allowed by `--allow-endpoints`; for `POST` calls, body names a shared model once (`model`); for `GET /v1/videos/{id}` and `/content`, job id is a single safe segment | `internal/agent/agent.go` |
 | Anything else | none | Prints `refused "<m>" "<p>": endpoint not shared`; answers 404 `not found` | `internal/agent/agent.go` |
 
 The agent reads `id`, `m`, `p` and `b` of a `req` frame and ignores `h` (`internal/agent/agent.go:1577-1598`, `:1692-1716`). The exact refusal messages are in `internal/agent/agent.go:1694-1714`; `request must name the model once, as "model"` is the full text of the second.

@@ -46,7 +46,7 @@ func TestHumanOutputUnchanged(t *testing.T) {
 		want := `HH:MM:SS engine: Ollama 0.40.21 at ENGINE
 HH:MM:SS ` + serverSideToolWarning + `
 HH:MM:SS shared models: qwen4:35b-a3b
-HH:MM:SS allowed endpoints: all (chat, images, speech, transcriptions, videos)
+HH:MM:SS allowed endpoints: all (chat, images, speech, transcriptions, videos, embeddings)
 HH:MM:SS tool calls: disabled (pass --allow-tools to enable)
 HH:MM:SS access: any valid key
 HH:MM:SS prompt privacy: the local engine reads every prompt
@@ -119,7 +119,7 @@ Models:
   2. qwen4:35b-a3b: 56.8B, nvfp4, context 1048576 (model maximum)
 Sharing qwen2.5:0.5b: context 4096 (served).
 Shared models: qwen2.5:0.5b
-Allowed endpoints: all (chat, images, speech, transcriptions, videos)
+Allowed endpoints: all (chat, images, speech, transcriptions, videos, embeddings)
 Tool calls: disabled (pass --allow-tools to enable)
 Access: any valid key
 Prompt privacy: the local engine reads every prompt

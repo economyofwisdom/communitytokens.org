@@ -74,7 +74,7 @@ func (g *Gateway) directoryTools() []directoryTool {
 		{
 			def: &mcp.Tool{
 				Name:        "ct_list_boxes",
-				Description: "List enrolled community compute boxes with status, hardware, engine, shared models, capabilities (chat, images, speech, transcriptions, videos), allow_tools, vouched_only, vouches, and usage totals.",
+				Description: "List enrolled community compute boxes with status, hardware, engine, shared models, capabilities (chat, images, speech, transcriptions, videos, embeddings), allow_tools, vouched_only, vouches, and usage totals.",
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -85,7 +85,7 @@ func (g *Gateway) directoryTools() []directoryTool {
 						},
 						"capability": map[string]any{
 							"type":        "string",
-							"enum":        []string{"chat", "images", "speech", "transcriptions", "videos"},
+							"enum":        []string{"chat", "images", "speech", "transcriptions", "videos", "embeddings"},
 							"description": "Return only boxes advertising this capability.",
 						},
 						"allow_tools_only": map[string]any{
@@ -111,8 +111,8 @@ func (g *Gateway) directoryTools() []directoryTool {
 					return mcpText(`status must be "online", "offline", or "all"`, true), nil
 				}
 				capFilter := strings.ToLower(strings.TrimSpace(args.Capability))
-				if capFilter != "" && !slices.Contains([]string{"chat", "images", "speech", "transcriptions", "videos"}, capFilter) {
-					return mcpText(`capability must be "chat", "images", "speech", "transcriptions", or "videos"`, true), nil
+				if capFilter != "" && !slices.Contains([]string{"chat", "images", "speech", "transcriptions", "videos", "embeddings"}, capFilter) {
+					return mcpText(`capability must be "chat", "images", "speech", "transcriptions", "videos", or "embeddings"`, true), nil
 				}
 				cs, err := g.cards(ctx, func(b store.Box) bool { return !isTest(b.Name) })
 				if err != nil {

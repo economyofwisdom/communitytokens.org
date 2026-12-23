@@ -330,7 +330,7 @@ func TestMediaRelayAndContentTypes(t *testing.T) {
 	for _, path := range []string{"/v1/images/generations", "/v1/audio/speech", "/v1/audio/transcriptions"} {
 		expectError(t, e.get(box, path, "ctk_one"), 404, "not found")
 	}
-	r, _ = e.postPath(box, "/v1/embeddings", "ctk_one", "application/json", []byte(`{"model":"z-image-turbo"}`))
+	r, _ = e.postPath(box, "/v1/rerank", "ctk_one", "application/json", []byte(`{"model":"z-image-turbo"}`))
 	expectError(t, r, 404, "not found")
 
 	// Verify none of the rejected requests reached the agent.

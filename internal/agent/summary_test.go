@@ -43,7 +43,7 @@ func TestStatusSaysWhatTheBoxShares(t *testing.T) {
 			want: []string{
 				"Agent version: " + Version,
 				"Shared models: qwen4:35b-a3b\n",
-				"Allowed endpoints: all (chat, images, speech, transcriptions, videos)\n",
+				"Allowed endpoints: all (chat, images, speech, transcriptions, videos, embeddings)\n",
 				"Tool calls: disabled (pass --allow-tools to enable)\n",
 				"Access: any valid key\n",
 				"Prompt privacy: the local engine reads every prompt\n",
@@ -106,7 +106,7 @@ func TestEnrollRunStatusPrintSharedSummary(t *testing.T) {
 
 	wantText := []string{
 		"Shared models: qwen4:35b-a3b",
-		"Allowed endpoints: all (chat, images, speech, transcriptions, videos)",
+		"Allowed endpoints: all (chat, images, speech, transcriptions, videos, embeddings)",
 		"Tool calls: disabled (pass --allow-tools to enable)",
 		"Access: any valid key",
 		"Prompt privacy: the local engine reads every prompt",

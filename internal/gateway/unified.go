@@ -125,6 +125,7 @@ var capModelRE = map[string]*regexp.Regexp{
 	"speech":         regexp.MustCompile(`(?i)kokoro|tts|speech|piper|bark|chatterbox|orpheus|f5[-_]?tts|cosyvoice|marvis`),
 	"images":         regexp.MustCompile(`(?i)flux|sdxl|sd3|stable[-_ ]?diffusion|z[-_]?image|kolors|imagen|dall|pixart|hidream|qwen[-_]?image`),
 	"videos":         regexp.MustCompile(`(?i)\bwan\b|wan2|ltx|mochi|hunyuan[-_]?video|cogvideo|veo|sora|video|t2v|i2v`),
+	"embeddings":     regexp.MustCompile(`(?i)embed|minilm|\bbge\b|\be5\b|\bgte\b`),
 }
 
 // embedModelRE matches embedding and reranking models, which answer no chat. "auto" leaves them out
@@ -143,7 +144,9 @@ func looksNonChatModel(name string) bool {
 // pickAutoModel selects the matching concrete model on a box for model="auto" so dual-model boxes
 // (for example kokoro + whisper) route each endpoint to its matching model, and legacy agents with
 // empty capabilities serving an image/audio/video model are not selected for chat. Chat also
-// passes over embedding and reranking models (embedModelRE).
+// passes over embedding and reranking models (embedModelRE) and models the card says only embed.
+// Embeddings take a model the card says embeds (proto.Model.Capabilities) ahead of one whose name
+// matches.
 //
 // For chat it takes the fastest chat model to answer (ADR 0034): one the box reports loaded
 // (loaded, from the agent's "loaded" frame), so the chat waits for no load; then the one with the
@@ -156,7 +159,7 @@ func pickAutoModel(models []proto.Model, reqCap string, declaredCaps []string, l
 	if reqCap == "chat" {
 		best := -1
 		for i, m := range models {
-			if m.Name != "" && !looksNonChatModel(m.Name) && !embedModelRE.MatchString(m.Name) &&
+			if m.Name != "" && !looksNonChatModel(m.Name) && !embedModelRE.MatchString(m.Name) && !embedsOnly(m) &&
 				(best < 0 || fasterChat(m, models[best], loaded)) {
 				best = i
 			}
@@ -168,6 +171,13 @@ func pickAutoModel(models []proto.Model, reqCap string, declaredCaps []string, l
 			return ""
 		}
 		return models[0].Name
+	}
+	if reqCap == proto.CapEmbeddings {
+		for _, m := range models {
+			if m.Name != "" && slices.Contains(m.Capabilities, proto.CapEmbeddings) {
+				return m.Name
+			}
+		}
 	}
 	if re, ok := capModelRE[reqCap]; ok {
 		for _, m := range models {
@@ -192,6 +202,21 @@ func pickAutoModel(models []proto.Model, reqCap string, declaredCaps []string, l
 		}
 	}
 	return models[0].Name
+}
+
+// declares reports whether the card's model named name lists capability c.
+func declares(models []proto.Model, name, c string) bool {
+	for _, m := range models {
+		if m.Name == name {
+			return slices.Contains(m.Capabilities, c)
+		}
+	}
+	return false
+}
+
+// embedsOnly reports whether the engine declares that model m embeds and does not chat.
+func embedsOnly(m proto.Model) bool {
+	return slices.Contains(m.Capabilities, proto.CapEmbeddings) && !slices.Contains(m.Capabilities, proto.CapChat)
 }
 
 // fasterChat reports whether chat model a should answer "auto" ahead of b, which comes before it
@@ -593,6 +618,8 @@ func capabilityForPath(path string) string {
 		return "transcriptions"
 	case pathVideos:
 		return "videos"
+	case pathEmbeddings:
+		return proto.CapEmbeddings
 	default:
 		return ""
 	}
@@ -666,8 +693,8 @@ func (g *Gateway) unifiedCandidates(sctx context.Context, key store.Key, reqCap,
 	capRE := capModelRE[reqCap]
 	slices.SortStableFunc(cands, func(a, b unifiedCandidate) int {
 		if reqModel == unifiedModelAuto && capRE != nil {
-			aMatch := capRE.MatchString(a.model)
-			bMatch := capRE.MatchString(b.model)
+			aMatch := capRE.MatchString(a.model) || declares(a.snap.models, a.model, reqCap)
+			bMatch := capRE.MatchString(b.model) || declares(b.snap.models, b.model, reqCap)
 			if aMatch != bMatch {
 				if aMatch {
 					return -1

@@ -255,6 +255,7 @@ func detectOllama(ctx context.Context, base string) (proto.EngineInfo, []proto.M
 				m.Quantization = show.Details.QuantizationLevel
 			}
 			served = NumCtx(show.Parameters)
+			m.Capabilities = DeclaredCapabilities(show.Capabilities)
 		}
 		if served == 0 {
 			served = loadedCtx[t.Name]
@@ -332,8 +333,44 @@ type ollamaShow struct {
 		ParameterSize     string `json:"parameter_size"`
 		QuantizationLevel string `json:"quantization_level"`
 	} `json:"details"`
-	ModelInfo  map[string]json.RawMessage `json:"model_info"`
-	Parameters string                     `json:"parameters"`
+	ModelInfo    map[string]json.RawMessage `json:"model_info"`
+	Parameters   string                     `json:"parameters"`
+	Capabilities []string                   `json:"capabilities"`
+}
+
+// declaredLabels are the words engines use for what a model does, by the capability each names.
+// Ollama's /api/show lists "completion" and "embedding"; Pumas Library's /v1/models lists "chat"
+// in capabilities and "text_embedding" in capabilities and operations.
+var declaredLabels = map[string]string{
+	"chat":           proto.CapChat,
+	"completion":     proto.CapChat,
+	"embeddings":     proto.CapEmbeddings,
+	"embedding":      proto.CapEmbeddings,
+	"text_embedding": proto.CapEmbeddings,
+}
+
+// DeclaredCapabilities reads the chat and embeddings capabilities a model's labels declare, in
+// canonical order, ignoring every other label. Nil when none declares either.
+func DeclaredCapabilities(labels ...[]string) []string {
+	var caps []string
+	for _, ls := range labels {
+		for _, l := range ls {
+			if c, ok := declaredLabels[strings.ToLower(strings.TrimSpace(l))]; ok {
+				caps = append(caps, c)
+			}
+		}
+	}
+	return proto.NormalizeCapabilities(caps)
+}
+
+// labelList reads a JSON array of strings, or nil for any other value, so one odd field leaves the
+// rest of a model list readable.
+func labelList(raw json.RawMessage) []string {
+	var ls []string
+	if json.Unmarshal(raw, &ls) != nil {
+		return nil
+	}
+	return ls
 }
 
 // showModel asks /api/show about one model. ok is false when the call fails.
@@ -416,6 +453,10 @@ func detectOpenAI(ctx context.Context, base, fallback string) (proto.EngineInfo,
 			MaxModelLen      int    `json:"max_model_len"`
 			ContextLength    int    `json:"context_length"`
 			MaxContextLength int    `json:"max_context_length"`
+			// What the model does, as Pumas Library's model operations contract lists it: read
+			// leniently, since other servers may put other shapes under these names.
+			Capabilities json.RawMessage `json:"capabilities"`
+			Operations   json.RawMessage `json:"operations"`
 		} `json:"data"`
 	}
 	hdr, err := doWithHeader(ctx, http.MethodGet, base+"/v1/models", nil, &list)
@@ -467,7 +508,7 @@ func detectOpenAI(ctx context.Context, base, fallback string) (proto.EngineInfo,
 	}
 	models := make([]proto.Model, 0, len(list.Data))
 	for _, d := range list.Data {
-		m := proto.Model{Name: d.ID}
+		m := proto.Model{Name: d.ID, Capabilities: DeclaredCapabilities(labelList(d.Capabilities), labelList(d.Operations))}
 		n := servedCtx
 		if n <= 0 {
 			switch {
@@ -522,13 +563,16 @@ var capabilityEndpoints = []struct {
 	{proto.CapSpeech, "/v1/audio/speech"},
 	{proto.CapTranscriptions, "/v1/audio/transcriptions"},
 	{proto.CapVideos, "/v1/videos"},
+	{proto.CapEmbeddings, "/v1/embeddings"},
 }
 
 // ProbeCapabilities dynamically checks which OpenAI-compatible endpoints the engine at
-// info.BaseURL serves without running inference. Ollama exposes chat completions only. Other
-// OpenAI-compatible servers are checked via GET /openapi.json, then lightweight OPTIONS probes
-// (with a wildcard-CORS control check), falling back to a 1-byte malformed JSON POST probe only
-// when OPTIONS is unsupported (501) or answered by a catch-all CORS handler.
+// info.BaseURL serves without running inference. Ollama reports chat completions only: it serves
+// /v1/embeddings for embedding models alone, so each model's /api/show capabilities say whether a
+// box embeds (DeclaredCapabilities). Other OpenAI-compatible servers are checked via GET
+// /openapi.json, then lightweight OPTIONS probes (with a wildcard-CORS control check), falling
+// back to a 1-byte malformed JSON POST probe only when OPTIONS is unsupported (501) or answered by
+// a catch-all CORS handler.
 func ProbeCapabilities(ctx context.Context, client *http.Client, info proto.EngineInfo) []string {
 	if info.Name == proto.EngineOllama {
 		return []string{proto.CapChat}

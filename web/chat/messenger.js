@@ -625,13 +625,14 @@
       return Number.isInteger(v) && v > 0 ? v : 0;
     }
 
-    const CAP_ORDER = ["chat", "images", "speech", "transcriptions", "videos"];
+    const CAP_ORDER = ["chat", "images", "speech", "transcriptions", "videos", "embeddings"];
     const CAP_LABELS = {
       chat: "Chat",
       images: "Images",
       speech: "Speech",
       transcriptions: "Transcribe",
       videos: "Videos",
+      embeddings: "Embeddings",
     };
     const CAP_WORDS = {
       chat: "chat",
@@ -639,6 +640,7 @@
       speech: "speech synthesis",
       transcriptions: "audio transcription",
       videos: "video generation",
+      embeddings: "text embeddings",
     };
 
     function capsOf(card) {

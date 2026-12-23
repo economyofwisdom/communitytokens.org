@@ -192,7 +192,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fs.IntVar(engineKeyFD, "engine-key-fd", -1, "read the engine's key from the first line of inherited file `descriptor` N "+
 			"(on Windows, an inherited handle's value) and send it to the engine alone as a bearer token; never printed or saved")
 		fs.BoolVar(allowTools, "allow-tools", false, "allow client-side OpenAI tool-calling fields (tools, tool_choice, functions, function_call); off by default")
-		fs.StringVar(allowEndpointsRaw, "allow-endpoints", "", "comma-separated endpoints to relay (subset of chat,images,speech,transcriptions,videos, or all)")
+		fs.StringVar(allowEndpointsRaw, "allow-endpoints", "", "comma-separated endpoints to relay (subset of chat,images,speech,transcriptions,videos,embeddings, or all)")
 		fs.BoolVar(vouchedOnly, "vouched-only", false, "accept calls only from community-vouched consumer keys or enrolled box owners")
 	}
 	tokenStdin, tokenFD, noSaveToken := new(bool), new(int), new(bool)
@@ -498,7 +498,8 @@ func promptInput(stdin *os.File, openTTY func() (*os.File, error)) (in io.Reader
 }
 
 // parseEndpointsFlag validates --allow-endpoints: empty or "all" clears restrictions; otherwise
-// every comma-separated token must be a known capability (chat, images, speech, transcriptions, videos).
+// every comma-separated token must be a known capability (chat, images, speech, transcriptions, videos,
+// embeddings).
 func parseEndpointsFlag(raw string) ([]string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || strings.EqualFold(trimmed, "all") {
@@ -511,12 +512,12 @@ func parseEndpointsFlag(raw string) ([]string, error) {
 			continue
 		}
 		if len(proto.NormalizeCapabilities([]string{p})) == 0 {
-			return nil, fmt.Errorf("--allow-endpoints: unknown endpoint %q (choose from chat, images, speech, transcriptions, videos, or all)", p)
+			return nil, fmt.Errorf("--allow-endpoints: unknown endpoint %q (choose from chat, images, speech, transcriptions, videos, embeddings, or all)", p)
 		}
 		out = append(out, p)
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("--allow-endpoints: specify at least one endpoint (chat, images, speech, transcriptions, videos, or all)")
+		return nil, fmt.Errorf("--allow-endpoints: specify at least one endpoint (chat, images, speech, transcriptions, videos, embeddings, or all)")
 	}
 	return proto.NormalizeCapabilities(out), nil
 }

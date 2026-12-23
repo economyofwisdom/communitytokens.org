@@ -76,7 +76,7 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "List enrolled community compute boxes with status, hardware, engine, shared models, capabilities (chat, images, speech, transcriptions, videos), allow_tools, vouched_only, vouches, and usage totals.",
+    "description": "List enrolled community compute boxes with status, hardware, engine, shared models, capabilities (chat, images, speech, transcriptions, videos, embeddings), allow_tools, vouched_only, vouches, and usage totals.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -91,7 +91,8 @@
             "images",
             "speech",
             "transcriptions",
-            "videos"
+            "videos",
+            "embeddings"
           ],
           "type": "string"
         },

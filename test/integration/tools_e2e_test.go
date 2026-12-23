@@ -41,6 +41,15 @@ const (
 	nodeName     = "node-e2e"
 )
 
+// The manifests' timeouts. A call that must answer gets the highest limit a manifest takes, the
+// one the execnode tests give such calls: one fresh instance of the test plugin, a Go program,
+// takes 200 ms to 750 ms on a loaded machine. The spin call alone runs under the short limit it
+// tests, on a plugin of its own.
+const (
+	answerMS = 30000
+	spinMS   = 500
+)
+
 // buildTestPlugin compiles the sandbox's test plugin for wasip1.
 func buildTestPlugin(t *testing.T) []byte {
 	t.Helper()
@@ -271,11 +280,13 @@ func TestToolsEndToEnd(t *testing.T) {
 		return out.String()
 	}
 
-	// Two approved plugins, one node, bound and vouched.
+	// Three approved plugins, one node, bound and vouched.
 	tmp := t.TempDir()
-	echoManifest := e2eManifest("test_echo", sha, `[]`, 500)
-	fetchManifest := e2eManifest("test_fetch", sha, `[{"scheme":"https","host":"api.test.example","port":443,"methods":["GET"]}]`, 5000)
-	for name, m := range map[string]string{"test_echo": echoManifest, "test_fetch": fetchManifest} {
+	echoManifest := e2eManifest("test_echo", sha, `[]`, answerMS)
+	fetchManifest := e2eManifest("test_fetch", sha, `[{"scheme":"https","host":"api.test.example","port":443,"methods":["GET"]}]`, answerMS)
+	spinManifest := e2eManifest("test_spin", sha, `[]`, spinMS)
+	manifests := map[string]string{"test_echo": echoManifest, "test_fetch": fetchManifest, "test_spin": spinManifest}
+	for name, m := range manifests {
 		f := filepath.Join(tmp, name+".json")
 		if err := os.WriteFile(f, []byte(m), 0o600); err != nil {
 			t.Fatal(err)
@@ -286,12 +297,12 @@ func TestToolsEndToEnd(t *testing.T) {
 	admin("vouch", "node", nodeName)
 	admin("bind-plugin", "test_fetch", nodeName)
 
-	// The node directory, with both plugins enabled, and the node running in process.
+	// The node directory, with every plugin enabled, and the node running in process.
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, "plugins"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for name, m := range map[string]string{"test_echo": echoManifest, "test_fetch": fetchManifest} {
+	for name, m := range manifests {
 		if err := os.WriteFile(filepath.Join(dir, "plugins", name+".wasm"), wasm, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -302,7 +313,7 @@ func TestToolsEndToEnd(t *testing.T) {
 	if err := execnode.Enroll(dir, srv.URL, token); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"test_echo", "test_fetch"} {
+	for name := range manifests {
 		if _, err := execnode.Enable(dir, name); err != nil {
 			t.Fatal(err)
 		}
@@ -340,10 +351,17 @@ func TestToolsEndToEnd(t *testing.T) {
 	})
 	// The node announces each plugin under the manifest hash of the file it holds, a copy of the
 	// approved one.
-	echoPlugin := proto.NodePlugin{Name: "test_echo", SHA256: sha, ManifestSHA256: plugin.ManifestHash([]byte(echoManifest))}
-	fetchPlugin := proto.NodePlugin{Name: "test_fetch", SHA256: sha, ManifestSHA256: plugin.ManifestHash([]byte(fetchManifest))}
-	waitFor(t, "the node online with both plugins", 90*time.Second, func() bool {
-		return slices.Equal(nodes.Hosting(echoPlugin), []string{nodeName}) && slices.Equal(nodes.Hosting(fetchPlugin), []string{nodeName})
+	announced := func(name string) proto.NodePlugin {
+		return proto.NodePlugin{Name: name, SHA256: sha, ManifestSHA256: plugin.ManifestHash([]byte(manifests[name]))}
+	}
+	echoPlugin := announced("test_echo")
+	waitFor(t, "the node online with every plugin", 90*time.Second, func() bool {
+		for name := range manifests {
+			if !slices.Equal(nodes.Hosting(announced(name)), []string{nodeName}) {
+				return false
+			}
+		}
+		return true
 	})
 
 	echo := map[string]any{"do": "echo", "text": resultMarker, "note": argMarker}
@@ -357,7 +375,7 @@ func TestToolsEndToEnd(t *testing.T) {
 		t.Fatal("a keyless call to test_echo succeeded, want an unknown-tool error")
 	}
 
-	// An unvouched key lists the two plugin tools beside the seven, and its call is refused.
+	// An unvouched key lists the plugin tools beside the seven, and its call is refused.
 	var issued struct {
 		Key   string `json:"key"`
 		KeyID string `json:"key_id"`
@@ -372,8 +390,8 @@ func TestToolsEndToEnd(t *testing.T) {
 		t.Fatalf("POST /api/keys = %d %s", resp.StatusCode, body)
 	}
 	user := keyedClient(t, srv.URL, issued.Key)
-	if n, _ := listCount(t, user); n != 9 {
-		t.Fatalf("an unvouched key lists %d tools, want 9", n)
+	if n, _ := listCount(t, user); n != 7+len(manifests) {
+		t.Fatalf("an unvouched key lists %d tools, want %d", n, 7+len(manifests))
 	}
 	wantText(t, user, "test_echo", echo, toolRefused, true)
 
@@ -423,11 +441,11 @@ func TestToolsEndToEnd(t *testing.T) {
 		t.Fatalf("test_fetch to another host = %q, %v, %v; want text holding not_allowed", got, isErr, err)
 	}
 
-	// A guest that never returns stops at the manifest's 500 ms timeout.
-	wantText(t, user, "test_echo", map[string]any{"do": "spin"}, toolUnavailable, true)
+	// A guest that never returns stops at its manifest's spinMS timeout.
+	wantText(t, user, "test_spin", map[string]any{"do": "spin"}, toolUnavailable, true)
 	rows = ledger(t, dbPath)
-	if last := rows[len(rows)-1]; last.Status != store.ToolTimeout || last.Tool != "test_echo" || last.Node != nodeName {
-		t.Fatalf("ledger after the spin = %+v, want a timeout row for test_echo on %s", last, nodeName)
+	if last := rows[len(rows)-1]; last.Status != store.ToolTimeout || last.Tool != "test_spin" || last.Node != nodeName {
+		t.Fatalf("ledger after the spin = %+v, want a timeout row for test_spin on %s", last, nodeName)
 	}
 
 	// The pause switch applies on the next call, and lifting it restores the tool.

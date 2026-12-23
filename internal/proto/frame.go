@@ -67,9 +67,10 @@ const (
 	CapSpeech         = "speech"
 	CapTranscriptions = "transcriptions"
 	CapVideos         = "videos"
+	CapEmbeddings     = "embeddings"
 )
 
-var canonicalCapabilities = []string{CapChat, CapImages, CapSpeech, CapTranscriptions, CapVideos}
+var canonicalCapabilities = []string{CapChat, CapImages, CapSpeech, CapTranscriptions, CapVideos, CapEmbeddings}
 
 // ValidVideoJobPath reports whether path is an async video job status (/v1/videos/{id}) or
 // content download (/v1/videos/{id}/content) route with a safe single-segment job ID.
@@ -137,7 +138,7 @@ type Card struct {
 	// gateway's default.
 	Slots int `json:"slots,omitempty"`
 	// Capabilities lists the OpenAI endpoints this box's engine serves (chat, images, speech,
-	// transcriptions). Empty from older agents.
+	// transcriptions, videos, embeddings). Empty from older agents.
 	Capabilities []string `json:"capabilities,omitempty"`
 	// AllowTools reports whether the producer opted into forwarding client-side OpenAI tool-calling
 	// fields (tools, tool_choice, functions, function_call). Default false on ct-agent 0.1.8+.
@@ -191,6 +192,11 @@ type Model struct {
 	// caller does not ask for thinking, e.g. {"think":false} for Qwen4 on Ollama. On
 	// Ollama the agent serves such a model through its native chat with thinking off.
 	ThinkOff json.RawMessage `json:"think_off,omitempty"`
+	// Capabilities lists what the engine declares this model does, of chat and embeddings: Ollama's
+	// /api/show capabilities "completion" and "embedding", or an OpenAI-compatible /v1/models entry's
+	// "capabilities" and "operations" labels. Empty when the engine declares neither, and from older
+	// agents.
+	Capabilities []string `json:"capabilities,omitempty"`
 	// ThinkSwitch is what turns this model's thinking off on an engine other than Ollama, as the
 	// agent found it by asking the engine: one of the Switch constants. Empty, or a value the
 	// gateway does not know, means nobody knows; the gateway then goes by the engine and the name.

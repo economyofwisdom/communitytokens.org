@@ -935,7 +935,7 @@ func TestOnlyAllowedPaths(t *testing.T) {
 	}
 	id := uint64(3)
 	for _, r := range [][2]string{
-		{"POST", "/api/pull"}, {"DELETE", "/api/delete"}, {"POST", "/v1/embeddings"}, {"POST", "/api/generate"},
+		{"POST", "/api/pull"}, {"DELETE", "/api/delete"}, {"POST", "/v1/rerank"}, {"POST", "/api/embed"}, {"POST", "/api/generate"},
 		{"POST", "/api/chat"}, {"GET", "/api/tags"}, {"POST", "/api/show"}, {"GET", "/v1/chat/completions"},
 		{"POST", "/v1/models"}, {"POST", "/v1/completions"}, {"POST", "/v1/chat/completions/../../api/pull"},
 		{"POST", "/v1/../api/pull"}, {"POST", "//v1/chat/completions"}, {"POST", "/V1/CHAT/COMPLETIONS"},

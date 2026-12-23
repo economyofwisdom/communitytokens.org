@@ -44,7 +44,7 @@ import (
 // scripts/build.sh stamps both with
 // -ldflags "-X github.com/past5/communitytokens.org/internal/agent.Version=... -X ...agent.Revision=...".
 var (
-	Version  = "0.1.17"
+	Version  = "0.1.18"
 	Revision = "dev"
 )
 
@@ -1448,8 +1448,8 @@ func (r *runner) prepare(ctx context.Context) error {
 		epSet[ep] = true
 	}
 	old := r.relay
-	keep := "" // the model to preload: the first shared one, on Ollama with a keep-alive (warm.go)
-	if env.Preload && info.Name == proto.EngineOllama && env.KeepAlive > 0 {
+	keep := "" // the model to preload: the first shared one, if any, on Ollama with a keep-alive (warm.go)
+	if env.Preload && info.Name == proto.EngineOllama && env.KeepAlive > 0 && len(shared) > 0 {
 		keep = shared[0].Name
 	}
 	r.relay = &relay{base: base, client: client, shared: map[string]bool{}, native: nativeModels(info, shared, numCtx),

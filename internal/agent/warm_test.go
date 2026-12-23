@@ -70,6 +70,30 @@ func TestPreloadsFirstSharedModelAtStart(t *testing.T) {
 	}
 }
 
+// TestPreloadWithNoSharedModel: with preload on, run on Ollama with none of the configured models
+// served, or with none configured, goes online with no models and sends no preload.
+func TestPreloadWithNoSharedModel(t *testing.T) {
+	for name, models := range map[string][]string{"model not served": {"gone:1b"}, "none configured": nil} {
+		t.Run(name, func(t *testing.T) {
+			eng, gw := newStubEngine(t), newFakeGateway(t)
+			env, out := newTestEnv(t, "")
+			env.KeepAlive, env.Preload = DefaultKeepAlive, true
+			saveTestConfig(t, env, gw.srv.URL, eng.srv.URL, models...)
+			stop := startRun(t, env)
+			if c := gw.next(t); len(c.hello.Card.Models) != 0 {
+				t.Fatalf("opening card %+v", c.hello.Card.Models)
+			}
+			waitOut(t, out, "connected: ")
+			if err := stop(); err != nil {
+				t.Fatal(err)
+			}
+			if gens := eng.genList(t); len(gens) != 0 {
+				t.Fatalf("POST /api/generate %v with no shared model", gens)
+			}
+		})
+	}
+}
+
 // TestNoPreload: the agent sends no preload with --keep-alive 0, with --no-preload (Preload off),
 // or to an engine other than Ollama, whose OpenAI-compatible API takes no keep-alive. The engine
 // other than Ollama also gets no read of Ollama's loaded models.

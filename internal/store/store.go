@@ -117,6 +117,9 @@ CREATE TABLE IF NOT EXISTS tool_refusals (
 CREATE TABLE IF NOT EXISTS nsfc_refusals (
   key_id TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS nsfc_refusals_key ON nsfc_refusals(key_id, at);
+CREATE TABLE IF NOT EXISTS key_rate_limits (
+  key_id TEXT PRIMARY KEY, per_minute INTEGER NOT NULL, per_day INTEGER NOT NULL,
+  until INTEGER NOT NULL, set_at INTEGER NOT NULL);
 `
 
 // addedColumns are the columns added after the first schema, as (table, column, definition).

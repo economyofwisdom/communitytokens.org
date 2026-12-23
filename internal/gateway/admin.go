@@ -26,6 +26,10 @@ const AdminUsage = `usage: ct-gateway admin [--db PATH] COMMAND
   max-tokens N             cap each answer at N tokens, 1 to 32768 (default 4096)
   rate-limit PER_MIN PER_DAY  allow PER_MIN calls/min (1 to 10000) and PER_DAY calls/day (PER_MIN to 1000000) per key (default 120/2000)
   rate-limit --clear       return to the default per-key rate limits (120/min and 2000/day)
+  rate-limit --key ID PER_MIN PER_DAY --for DURATION
+                           give one key, by id or label, its own limits until DURATION from now (1m to 30d, as 90m, 12h or 7d)
+  rate-limit --key ID --clear  end that key's own limits, so the gateway-wide ones apply
+  rate-limit --show        print the stored gateway-wide limits, the ones in force and each key's own, with its end time
   donate-url URL           show a Stripe Donate button on /donate: https://buy.stripe.com/... or https://donate.stripe.com/...
   donate-url --clear       remove the setting, so the --donate-url flag's value (none if unset) applies
   gateway-name "TEXT"      name the gateway on the site: 1 to 40 letters, digits, spaces, hyphens and apostrophes (default Vancouver Community Gateway)
@@ -147,6 +151,9 @@ func runAdmin(ctx context.Context, st *store.Store, args []string, out io.Writer
 		}
 		return done("%d %s per answer\n", n, unit)
 	case "rate-limit":
+		if len(rest) > 0 && (rest[0] == "--key" || rest[0] == "--show") {
+			return adminKeyRateLimit(ctx, st, rest, out, now().UTC())
+		}
 		if len(rest) == 1 && strings.TrimSpace(rest[0]) == "--clear" {
 			if err := st.SetSetting(ctx, settingPerMinute, ""); err != nil {
 				return err
@@ -157,7 +164,7 @@ func runAdmin(ctx context.Context, st *store.Store, args []string, out io.Writer
 			return done("rate limit cleared (default %d/min and %d/day per key)\n", DefaultPerMinute, DefaultPerDay)
 		}
 		if len(rest) != 2 {
-			return fmt.Errorf("rate-limit takes PER_MIN PER_DAY (or --clear)\n%s", AdminUsage)
+			return fmt.Errorf("%s\n%s", rateLimitForms, AdminUsage)
 		}
 		perMin, err1 := strconv.Atoi(strings.TrimSpace(rest[0]))
 		perDay, err2 := strconv.Atoi(strings.TrimSpace(rest[1]))

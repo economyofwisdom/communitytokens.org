@@ -217,7 +217,7 @@ func TestVouchedOnlyRefusalNamesLabel(t *testing.T) {
 
 // TestDisabledOwnerKeyVoidsVouches: ct-gateway admin disable-key on a voucher's owner key stops
 // its vouches counting, so a consumer key it vouched for is refused on a vouched-only box, and
-// re-enabling the key restores them.
+// admin enable-key on it restores them.
 func TestDisabledOwnerKeyVoidsVouches(t *testing.T) {
 	e := newGatewayEnv(t, nil, func(g *Gateway) { g.Chat = echoChat })
 	aliceEn := e.enroll("alice", testCard("alice-host"), "Alice Rig")
@@ -271,8 +271,7 @@ func TestDisabledOwnerKeyVoidsVouches(t *testing.T) {
 		t.Fatal("after disabling alice's owner key: no response")
 	}
 
-	// The admin has no enable-key, so the test re-enables the key in the database.
-	e.exec(`UPDATE keys SET disabled=0 WHERE id=?`, aliceKey.ID)
+	e.mustAdmin("enable-key", aliceKey.ID)
 	allowed("alice's owner key enabled again")
 }
 
@@ -327,9 +326,8 @@ func TestAdminVouchByDisabledOwnerKey(t *testing.T) {
 		t.Fatalf("admin vouch BY a box whose owner key is disabled: got %v (%q), want an error naming the owner key", err, out.String())
 	}
 
-	// The admin has no enable-key, so the test re-enables the key in the database. A row left by
-	// the refused command would count from here on.
-	e.exec(`UPDATE keys SET disabled=0 WHERE id=?`, aliceKey.ID)
+	// A row left by the refused command would count from here on.
+	e.mustAdmin("enable-key", aliceKey.ID)
 	if n, err := e.st.CountActiveVouches(t.Context(), store.VouchSubjectKey, "key_friend"); err != nil || n != 0 {
 		t.Fatalf("after the refused vouch: key_friend count %d %v, want 0", n, err)
 	}

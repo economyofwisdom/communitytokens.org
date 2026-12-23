@@ -162,6 +162,31 @@ the ledger rows, ct-agent stops at its next connect with "the operator has
 disabled NAME", and no command undoes it. `box-off` and `box-on` refuse a
 disabled box. The decision is ADR 0036.
 
+## Reading and enabling keys
+
+Each of these takes a key by its id or by the 6-character label the ledger
+shows. A label that several keys share is refused, and the refusal names their
+ids.
+
+```
+deploy/admin.sh key-info ID
+deploy/admin.sh top-keys [DAYS]
+deploy/admin.sh disable-key ID
+deploy/admin.sh enable-key ID
+```
+
+- `key-info` prints the key's id, label, owner box, creation and expiry times,
+  disabled flag, the vouches that count for it, and its ledger rows by box and
+  status. It prints no hash, address, note or secret, and changes no row.
+- `top-keys` ranks the 20 keys with the most ledger rows over DAYS UTC days,
+  today included (7 by default), and counts the rest on one line. It changes
+  no row. The count is of ledger rows: a unified call that fails over writes a
+  row for each box it tried, and counts once against the key's limit.
+- `enable-key` clears the disabled flag, and the key's next call is served.
+  It refuses the owner key of a box that `rotate-owner-key` gave a new one,
+  since that key would hold the box's owner rights again (ADR 0047). A
+  released box's former owner key holds no box, and enables as a consumer key.
+
 ## Per-key call limits
 
 Each consumer key gets 120 calls in any minute and 2,000 in any 24 hours by
@@ -203,7 +228,7 @@ switch applies on the next call, with no restart.
 | `unbind-plugin NAME NODE` | Removes the record that NODE may run that plugin. A plugin with hosts runs on bound nodes alone. |
 | `revoke-vouch key ID [BY]` | Revokes one voucher's vouch for a key. A key with no vouch that counts, and no enabled box of its own, is refused. |
 | `revoke-vouch node NAME [BY]` | Revokes one voucher's vouch for a node. A node with no vouch that counts gets no call. |
-| `disable-key ID` | Marks the key disabled: `/mcp` answers 401 to it. |
+| `disable-key ID` | Marks the key disabled: `/mcp` answers 401 to it. `enable-key ID` clears the mark. |
 
 Setting up a node:
 

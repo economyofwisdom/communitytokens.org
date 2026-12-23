@@ -5,7 +5,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"slices"
 	"sort"
 	"strings"
@@ -984,23 +983,9 @@ SELECT ?,?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM keys WHERE ip=? AND owner_b
 	return true, time.Time{}, tx.Commit()
 }
 
-// DisableKey disables the key whose id is ref or, failing that, the one key whose label is ref.
+// DisableKey disables the key KeyByRef finds for ref.
 func (s *Store) DisableKey(ctx context.Context, ref string) (Key, error) {
-	k, err := s.GetKey(ctx, ref)
-	if errors.Is(err, sql.ErrNoRows) {
-		var ids []string
-		if qerr := scanRows(ctx, s.db, scanString(&ids), `SELECT id FROM keys WHERE label=?`, ref); qerr != nil {
-			return Key{}, qerr
-		}
-		switch len(ids) {
-		case 0:
-			return Key{}, sql.ErrNoRows
-		case 1:
-			k, err = s.GetKey(ctx, ids[0])
-		default:
-			return Key{}, fmt.Errorf("label %s matches %d keys (%s); give the key id", ref, len(ids), strings.Join(ids, ", "))
-		}
-	}
+	k, err := s.KeyByRef(ctx, ref)
 	if err != nil {
 		return Key{}, err
 	}

@@ -176,6 +176,9 @@ func TestOpenSourceCommunityFiles(t *testing.T) {
 		{"CONTRIBUTING.md", "AGPL-3.0"},
 		{"CODE_OF_CONDUCT.md", "Contributor Covenant"},
 		{"SECURITY.md", "sev@economyofwisdom.com"},
+		// ADR 0045: a found key is ended with the key alone.
+		{"SECURITY.md", "## Found a key"},
+		{"SECURITY.md", `curl -X POST -H "Authorization: Bearer $KEY" https://communitytokens.org/api/keys/revoke`},
 		{".github/FUNDING.yml", "https://communitytokens.org/donate"},
 	}
 	for _, c := range checks {

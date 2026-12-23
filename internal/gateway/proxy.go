@@ -266,6 +266,10 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusUnauthorized, errMsgSessionEnded)
 			return
 		}
+		if errors.Is(err, errKeyRevoked) {
+			writeError(w, http.StatusUnauthorized, errMsgKeyRevoked)
+			return
+		}
 		if !errors.Is(err, store.ErrNoRows) {
 			log.Printf("key lookup: %v", err)
 		}
@@ -366,9 +370,14 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 var (
 	errInternal   = errors.New("internal error")
 	errKeyExpired = errors.New("session ended")
+	errKeyRevoked = errors.New("key revoked")
 )
 
 const errMsgSessionEnded = "session ended: get a new key"
+
+// errMsgKeyRevoked answers a key its holder revoked (ADR 0045). Only a caller who holds the key
+// sees it; a made-up key and a key the operator disabled get "invalid key".
+const errMsgKeyRevoked = "key revoked"
 
 func isRelayedPath(path string) bool {
 	switch path {
@@ -501,6 +510,9 @@ func (p *Proxy) key(r *http.Request) (store.Key, error) {
 	k, err := p.st.KeyByHash(sctx, hashSecret(tok))
 	if err != nil {
 		return store.Key{}, err
+	}
+	if k.Revoked() {
+		return store.Key{}, errKeyRevoked
 	}
 	if k.Disabled {
 		return store.Key{}, store.ErrNoRows

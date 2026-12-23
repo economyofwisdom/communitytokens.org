@@ -19,6 +19,17 @@ Include as much of the following as you can:
 - Steps to reproduce or a minimal proof of concept
 - Potential impact and any suggested remediation
 
+## Found a key
+
+A consumer or owner key starts with `ctk_`. Whoever holds one can end it, with no need to say whose it is:
+
+```sh
+KEY=ctk_your_key   # the key you found
+curl -X POST -H "Authorization: Bearer $KEY" https://communitytokens.org/api/keys/revoke
+```
+
+The answer is `{"revoked":true}`, and every call with the key is refused from then on. [`/.well-known/security.txt`](https://communitytokens.org/.well-known/security.txt) says the same.
+
 ## What to expect
 
 - We aim to acknowledge reports within 48 hours.

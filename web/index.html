@@ -351,6 +351,12 @@
           </div>
         </div>
         <p class="warn">Save it now: the page shows it once.</p>
+        <div class="actions">
+          <button type="button" id="key-replace">Replace key</button>
+          <button type="button" id="key-revoke">Revoke key</button>
+          <p id="key-self-message" class="message" role="status"></p>
+        </div>
+        <p class="hint">If the key leaks, press Revoke key: calls with it are refused from then on. Replace key does the same and shows a new key here. Whoever finds a key can revoke it too.</p>
         <p>Use it in this browser. Each link below carries the key in its address, and the browser's history keeps that address. On a shared computer, use a private window or a fresh browser profile.</p>
         <div class="link-row">
           <a class="button go" href="/dashboard" id="key-dashboard">Try it on the dashboard</a>

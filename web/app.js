@@ -492,6 +492,67 @@
     cardsPoller.start();
   });
 
+  // Revoke key and Replace key send the key itself as the proof (ADR 0045). Revoke takes the key
+  // off the page; Replace shows the new key the gateway made in its place, masked like a new one.
+  // Each acts on the second press, so one stray tap ends nothing.
+  function armed(btn, label) {
+    if (btn.dataset.armed === "1") {
+      delete btn.dataset.armed;
+      btn.textContent = label;
+      return true;
+    }
+    btn.dataset.armed = "1";
+    btn.textContent = "Press again to confirm";
+    window.setTimeout(() => {
+      delete btn.dataset.armed;
+      btn.textContent = label;
+    }, 6000);
+    return false;
+  }
+
+  $("key-revoke").addEventListener("click", async () => {
+    const msg = $("key-self-message");
+    if (!consumerKey || !armed($("key-revoke"), "Revoke key")) {
+      say(msg, consumerKey ? "Revoking ends this key for every app and page that uses it." : "");
+      return;
+    }
+    const r = await call("POST", "/api/keys/revoke", { headers: { Authorization: "Bearer " + consumerKey } });
+    if (!r.ok && r.status !== 401) {
+      say(msg, r.message || "Could not revoke the key. Try again.", true);
+      return;
+    }
+    consumerKey = "";
+    forgetSecret("key-value");
+    showVouch("");
+    cardsPoller.stop();
+    show("key-result", false);
+    say($("key-message"), r.ok ? "Key revoked. Calls with it are refused from now on." : "The gateway refused this key.");
+    $("key-button").focus();
+  });
+
+  $("key-replace").addEventListener("click", async () => {
+    const msg = $("key-self-message");
+    if (!consumerKey || !armed($("key-replace"), "Replace key")) {
+      say(msg, consumerKey ? "Replacing ends this key and shows a new one here." : "");
+      return;
+    }
+    const r = await call("POST", "/api/keys/replace", { headers: { Authorization: "Bearer " + consumerKey } });
+    if (!r.ok || !r.data || typeof r.data.key !== "string") {
+      if (r.status === 429) {
+        const at = retryDate(r);
+        say(msg, (at ? "This network has used its keys for this hour. Try again at " + localHHMM(at) : "This network has used its keys for this hour. Try again later") + ". Your key still works.", true);
+      } else {
+        say(msg, r.message || "Could not replace the key. Try again.", true);
+      }
+      return;
+    }
+    consumerKey = r.data.key;
+    setSecret("key-value", consumerKey);
+    showVouch(typeof r.data.label === "string" && /^[a-z2-7]{6}$/.test(r.data.label) ? r.data.label : "");
+    renderExamples();
+    say(msg, "Replaced. The old key is refused from now on. Save this one now.");
+  });
+
   // The vouch part names the key by its public label, which the ledger shows too, and links to the
   // dashboard's vouch window with the label in the fragment. The key itself stays out of both.
   let keyLabel = "";

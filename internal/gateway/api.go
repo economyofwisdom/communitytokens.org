@@ -102,6 +102,7 @@ type Gateway struct {
 	replicaHealth     replicaHealthState // ephemeral per-(box, model) failover cooldowns, in memory only
 	ownerReenroll     *rateWindow        // bounds owner-key-only re-enrollment starts per owner key id
 	enrollUninvitedIP *rateWindow        // bounds failed uninvited enrollment starts per client address
+	keySelfIP         *rateWindow        // bounds key revoke and replace requests per client address (keys_self.go)
 }
 
 // statsCache holds the last /api/stats body. Requests wait on mu while one computes, so each
@@ -120,6 +121,7 @@ func NewGateway(h *Hub, p *Proxy) *Gateway {
 		hub: h, proxy: p, st: h.st, now: h.now, mux: http.NewServeMux(), toolChecks: baseToolChecks(),
 		ownerReenroll:     newRateWindow(24 * time.Hour),
 		enrollUninvitedIP: newRateWindow(time.Minute),
+		keySelfIP:         newRateWindow(time.Minute),
 	}
 	h.checkBadges = g.checkBadges
 	m := g.mux
@@ -129,6 +131,9 @@ func NewGateway(h *Hub, p *Proxy) *Gateway {
 	m.HandleFunc("POST /api/enroll/confirm", g.enrollConfirm)
 	m.HandleFunc("GET /api/enroll/token", g.enrollToken)
 	m.HandleFunc("POST /api/keys", g.issueKey)
+	m.HandleFunc("POST /api/keys/revoke", g.revokeOwnKey)
+	m.HandleFunc("POST /api/keys/replace", g.replaceOwnKey)
+	m.HandleFunc("GET /.well-known/security.txt", g.securityTxt)
 	m.HandleFunc("GET /api/boxes", g.listCards)
 	m.HandleFunc("GET /api/boxes/{name}", g.getCard)
 	m.HandleFunc("GET /api/boxes/{name}/recommendations", g.boxRecommendations)
@@ -482,7 +487,6 @@ func (g *Gateway) keyRate(ctx context.Context) (int, error) {
 // and key_rate keys an hour from one client address. The key keeps that address for the hour the
 // limit counts, and the store blanks it after.
 func (g *Gateway) issueKey(w http.ResponseWriter, r *http.Request) {
-	sctx := context.WithoutCancel(r.Context()) // store calls run to the end (Gateway.st)
 	var req struct {
 		Accept  bool   `json:"accept"`
 		Label   string `json:"label"`
@@ -495,32 +499,42 @@ func (g *Gateway) issueKey(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "accept the notice to get a key")
 		return
 	}
+	if resp, ok := g.mintKey(w, r, req.Session, req.Label); ok {
+		writeJSON(w, http.StatusOK, resp)
+	}
+}
+
+// mintKey makes a consumer key under admin pause-keys and the key limits, a 24-hour session key
+// when session is set, with note as its private note. It returns the answer POST /api/keys gives,
+// or writes the refusal and returns false. Key issue and key replace (keys_self.go) both mint here.
+func (g *Gateway) mintKey(w http.ResponseWriter, r *http.Request, session bool, note string) (map[string]string, bool) {
+	sctx := context.WithoutCancel(r.Context()) // store calls run to the end (Gateway.st)
 	paused, err := g.st.Setting(sctx, settingKeysPaused)
 	if err != nil {
 		internalError(w, "keys", err)
-		return
+		return nil, false
 	}
 	if paused == "1" {
 		writeError(w, http.StatusServiceUnavailable, "key issuance is paused")
-		return
+		return nil, false
 	}
 	rate, err := g.keyRate(sctx)
 	if err != nil {
 		internalError(w, "keys", err)
-		return
+		return nil, false
 	}
 	now := g.now()
 	var exp *time.Time
-	if req.Session {
+	if session {
 		t := now.UTC().Truncate(time.Second).Add(sessionKeyTTL)
 		exp = &t
 	}
 	key := newKey()
-	k := store.Key{ID: newKeyID(), Label: keyLabel(key), Hash: hashSecret(key), CreatedAt: now, ExpiresAt: exp, IP: clientIP(r), Note: clip(req.Label)}
+	k := store.Key{ID: newKeyID(), Label: keyLabel(key), Hash: hashSecret(key), CreatedAt: now, ExpiresAt: exp, IP: clientIP(r), Note: clip(note)}
 	ok, retryAt, err := g.st.InsertKeyLimitedRetry(sctx, k, now.Add(-store.KeyRateWindow), rate)
 	if err != nil {
 		internalError(w, "keys", err)
-		return
+		return nil, false
 	}
 	if !ok {
 		if retryAt.IsZero() {
@@ -540,13 +554,13 @@ func (g *Gateway) issueKey(w http.ResponseWriter, r *http.Request) {
 		resp.Error.Message = "key limit reached: " + strconv.Itoa(rate) + " keys an hour from one address"
 		resp.RetryAt = retryAt.UTC().Format(time.RFC3339)
 		writeJSON(w, http.StatusTooManyRequests, resp)
-		return
+		return nil, false
 	}
 	resp := map[string]string{"key": key, "key_id": k.ID, "label": k.Label}
 	if exp != nil {
 		resp["expires_at"] = exp.Format(time.RFC3339)
 	}
-	writeJSON(w, http.StatusOK, resp)
+	return resp, true
 }
 
 // Card JSON. The hostname (a machine id input), the engine's URL and ThinkOff stay private.

@@ -61,8 +61,8 @@ func (g *Gateway) guardMCP(next http.Handler) http.Handler {
 		if r.Header.Get("Authorization") != "" {
 			k, err := g.proxy.key(r)
 			switch {
-			case errors.Is(err, store.ErrNoRows), errors.Is(err, errKeyExpired):
-				// A bad or expired key spends the address's window, so a flood of them meets 429.
+			case errors.Is(err, store.ErrNoRows), errors.Is(err, errKeyExpired), errors.Is(err, errKeyRevoked):
+				// A bad, expired or revoked key spends the address's window, so a flood of them meets 429.
 				if !anon.allow(c.addr, g.now(), mcpAnonPerMinute, 0) {
 					w.Header().Set("Retry-After", "60")
 					writeError(w, http.StatusTooManyRequests, "rate limit exceeded")
@@ -70,6 +70,10 @@ func (g *Gateway) guardMCP(next http.Handler) http.Handler {
 				}
 				if errors.Is(err, errKeyExpired) {
 					writeError(w, http.StatusUnauthorized, errMsgSessionEnded)
+					return
+				}
+				if errors.Is(err, errKeyRevoked) {
+					writeError(w, http.StatusUnauthorized, errMsgKeyRevoked)
 					return
 				}
 				writeError(w, http.StatusUnauthorized, "invalid key")

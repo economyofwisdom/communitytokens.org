@@ -274,6 +274,10 @@ func (g *Gateway) serveUnified(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusUnauthorized, errMsgSessionEnded)
 			return
 		}
+		if errors.Is(err, errKeyRevoked) {
+			writeError(w, http.StatusUnauthorized, errMsgKeyRevoked)
+			return
+		}
 		if !errors.Is(err, store.ErrNoRows) {
 			log.Printf("unified key lookup: %v", err)
 		}

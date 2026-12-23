@@ -107,6 +107,7 @@
       key: $("key"),
       keyUse: $("key-use"),
       keyForget: $("key-forget"),
+      keyRevoke: $("key-revoke"),
       keyNote: $("key-note"),
       getKey: $("get-key"),
       quickStart: $("quick-start"),
@@ -349,6 +350,61 @@
       if (ui.keyForget) {
         ui.keyForget.textContent = state.isSessionKey ? "Forget session" : "Forget key";
       }
+      if (ui.keyRevoke) {
+        ui.keyRevoke.hidden = !ON_SITE || key === ""; // a box host cannot reach the apex's key routes
+        disarmRevoke();
+      }
+    }
+
+    // Revoke key ends the key at the gateway (POST /api/keys/revoke, ADR 0045), then forgets it as
+    // Forget does, stored session included. The first press arms it and the second, within 6 s,
+    // revokes, so one stray tap ends nothing.
+    let revokeTimer = 0;
+    function disarmRevoke() {
+      window.clearTimeout(revokeTimer);
+      revokeTimer = 0;
+      if (ui.keyRevoke) {
+        ui.keyRevoke.textContent = "Revoke key";
+        delete ui.keyRevoke.dataset.armed;
+      }
+    }
+
+    async function revokeKey() {
+      if (!key || !ui.keyRevoke) {
+        return;
+      }
+      if (ui.keyRevoke.dataset.armed !== "1") {
+        ui.keyRevoke.dataset.armed = "1";
+        ui.keyRevoke.textContent = "Press again to revoke";
+        ui.keyNote.textContent = "Revoking ends this key for every app and page that uses it.";
+        revokeTimer = window.setTimeout(() => {
+          disarmRevoke();
+          ui.keyNote.textContent = "";
+        }, 6000);
+        return;
+      }
+      disarmRevoke();
+      ui.keyRevoke.disabled = true;
+      let r;
+      try {
+        r = await getJSON("/api/keys/revoke", {}, key);
+      } catch (e) {
+        r = null;
+      } finally {
+        ui.keyRevoke.disabled = false;
+      }
+      if (r && (r.ok || r.status === 401)) {
+        forgetKey(r.ok ? "Key revoked. Calls with it are refused from now on." : "The gateway refused this key. Paste another one.");
+        return;
+      }
+      ui.keyNote.textContent = (r && errorOf(r.data)) || "Could not reach the server to revoke the key. Try again.";
+    }
+
+    // refusedKeyNote is what a 401 that is not an ended session says.
+    function refusedKeyNote(data, who) {
+      return errorOf(data) === "key revoked"
+        ? "This key was revoked. Start a new session or paste another key."
+        : "The " + who + " refused this key. Paste another one.";
     }
 
     function useKey() {
@@ -545,6 +601,9 @@
         useKey();
       }
     });
+    if (ui.keyRevoke) {
+      ui.keyRevoke.addEventListener("click", revokeKey);
+    }
     ui.keyForget.addEventListener("click", () => {
       const wasSession = state.isSessionKey;
       forgetKey("");
@@ -2346,7 +2405,7 @@
       if (isSessionEnded(res.status, data)) {
         forgetSessionEnded();
       } else if (res.status === 401) {
-        forgetKey("The box refused this key. Paste another one.");
+        forgetKey(refusedKeyNote(data, "box"));
       }
       return failed(box, res.status, data);
     }

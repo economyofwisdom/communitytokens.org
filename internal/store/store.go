@@ -40,7 +40,7 @@ CREATE TABLE IF NOT EXISTS keys (
   id TEXT PRIMARY KEY, label TEXT NOT NULL DEFAULT '', hash TEXT NOT NULL,
   owner_box TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL,
   ip TEXT NOT NULL DEFAULT '', disabled INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '',
-  expires_at INTEGER);
+  expires_at INTEGER, revoked_at INTEGER);
 CREATE TABLE IF NOT EXISTS usage (
   id TEXT PRIMARY KEY, ts INTEGER NOT NULL, box TEXT NOT NULL, key_id TEXT NOT NULL,
   model TEXT NOT NULL DEFAULT '', prompt_tokens INTEGER, completion_tokens INTEGER, ttft_ms INTEGER,
@@ -151,6 +151,7 @@ var addedColumns = [][3]string{
 	{"usage", "agent_engine_sent_ms", "INTEGER"},       // the agent sent the request to the engine, in ms from its req frame
 	{"usage", "agent_engine_first_byte_ms", "INTEGER"}, // the engine's first answer byte reached the agent
 	{"keys", "expires_at", "INTEGER"},                  // Unix seconds when a session key expires; NULL for permanent keys
+	{"keys", "revoked_at", "INTEGER"},                  // Unix seconds when the key's holder revoked it; NULL until then
 }
 
 // Open opens (creating if needed) the database at path and runs migrations.
@@ -271,7 +272,8 @@ type Box struct {
 
 // Key is a consumer key. Label is the first 6 characters after ctk_, shown in the public ledger;
 // Note is the consumer's own label, never shown publicly. ExpiresAt is nil for permanent keys
-// and set for expiring browser session keys.
+// and set for expiring browser session keys. RevokedAt is set once a holder of the key revoked it
+// (RevokeKey), which also disables it.
 type Key struct {
 	ID, Label, Hash, OwnerBox string
 	CreatedAt                 time.Time
@@ -279,7 +281,11 @@ type Key struct {
 	IP                        string
 	Disabled                  bool
 	Note                      string
+	RevokedAt                 *time.Time
 }
+
+// Revoked reports whether a holder of the key revoked it.
+func (k Key) Revoked() bool { return k.Disabled && k.RevokedAt != nil }
 
 // IsExpired reports whether k carries an expiry time and now is at or past it.
 func (k Key) IsExpired(now time.Time) bool {
@@ -510,15 +516,25 @@ func (s *Store) InsertKey(ctx context.Context, k Key) error {
 func (s *Store) GetKey(ctx context.Context, id string) (Key, error) {
 	var k Key
 	var created int64
-	var expires sql.NullInt64
-	err := s.db.QueryRowContext(ctx, `SELECT id,label,hash,owner_box,created_at,ip,disabled,note,expires_at FROM keys WHERE id=?`, id).
-		Scan(&k.ID, &k.Label, &k.Hash, &k.OwnerBox, &created, &k.IP, &k.Disabled, &k.Note, &expires)
+	var expires, revoked sql.NullInt64
+	err := s.db.QueryRowContext(ctx, `SELECT id,label,hash,owner_box,created_at,ip,disabled,note,expires_at,revoked_at FROM keys WHERE id=?`, id).
+		Scan(&k.ID, &k.Label, &k.Hash, &k.OwnerBox, &created, &k.IP, &k.Disabled, &k.Note, &expires, &revoked)
 	k.CreatedAt = time.Unix(created, 0).UTC()
 	if expires.Valid {
 		t := time.Unix(expires.Int64, 0).UTC()
 		k.ExpiresAt = &t
 	}
+	if revoked.Valid {
+		t := time.Unix(revoked.Int64, 0).UTC()
+		k.RevokedAt = &t
+	}
 	return k, err
+}
+
+// RevokeKey disables the key id at the request of a holder of the key and records when, once: a
+// second revoke keeps the first time. ErrStale if the id is unknown.
+func (s *Store) RevokeKey(ctx context.Context, id string, at time.Time) error {
+	return changed(s.db.ExecContext(ctx, `UPDATE keys SET disabled=1, revoked_at=COALESCE(revoked_at, ?) WHERE id=?`, at.Unix(), id))
 }
 
 // KeyByHash returns the key whose secret hashes to hash, or sql.ErrNoRows.

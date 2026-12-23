@@ -87,8 +87,8 @@ func (g *Gateway) authOwnerBox(ctx context.Context, w http.ResponseWriter, r *ht
 }
 
 // authKey returns the enabled key that Authorization: Bearer <key> names, consumer or owner. A
-// missing, unknown or disabled key gets 401 "invalid key"; a failed lookup gets 500, logged as
-// what.
+// missing, unknown or disabled key gets 401 "invalid key", and a revoked one "key revoked"; a
+// failed lookup gets 500, logged as what.
 func (g *Gateway) authKey(ctx context.Context, w http.ResponseWriter, r *http.Request, what string) (store.Key, bool) {
 	raw, ok := bearer(r)
 	if !ok {
@@ -96,6 +96,10 @@ func (g *Gateway) authKey(ctx context.Context, w http.ResponseWriter, r *http.Re
 		return store.Key{}, false
 	}
 	k, err := g.st.KeyByHash(ctx, hashSecret(raw))
+	if err == nil && k.Revoked() {
+		writeError(w, http.StatusUnauthorized, errMsgKeyRevoked)
+		return store.Key{}, false
+	}
 	if errors.Is(err, store.ErrNoRows) || (err == nil && k.Disabled) {
 		writeError(w, http.StatusUnauthorized, "invalid key")
 		return store.Key{}, false

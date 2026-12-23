@@ -262,6 +262,9 @@ func cleanBrowserText(s string, maxLen int, fallback string) string {
 // enabled box owner key or a consumer key with at least one active Community KYC peer vouch.
 func (g *Gateway) verifyBrowserWorkerKeyHash(ctx context.Context, keyHash string) (key store.Key, vouchers []string, trustLabel string, status int, msg string) {
 	k, err := g.st.KeyByHash(ctx, keyHash)
+	if err == nil && k.Revoked() {
+		return store.Key{}, nil, "", http.StatusUnauthorized, errMsgKeyRevoked
+	}
 	if errors.Is(err, store.ErrNoRows) || (err == nil && k.Disabled) {
 		return store.Key{}, nil, "", http.StatusUnauthorized, "invalid or disabled key"
 	}
@@ -637,6 +640,10 @@ func (g *Gateway) proxyBrowserNodeChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	callerKey, err := g.st.KeyByHash(sctx, hashSecret(rawKey))
+	if err == nil && callerKey.Revoked() {
+		writeError(w, http.StatusUnauthorized, errMsgKeyRevoked)
+		return
+	}
 	if errors.Is(err, store.ErrNoRows) || (err == nil && callerKey.Disabled) {
 		writeError(w, http.StatusUnauthorized, "invalid API key")
 		return

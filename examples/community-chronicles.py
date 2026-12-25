@@ -25,6 +25,14 @@ Pipeline stages:
      (< 4 MiB, zero <script>) Win98 showcase.html with expandable Distributed
      Compute Telemetry per collage, and showcase_payload.json (optional --publish).
 
+Curator corrections in events.json (requires Pillow):
+  {"collage.jpg": {"panel_boxes": [[0, 0, 180, 400], [180, 0, 600, 400]]}}
+  Give two or more boxes in reading order. Coordinates are integer pixels
+  [left, top, right, bottom] after EXIF rotation, before resizing. Right and
+  bottom are exclusive. The whole image still goes to Strategy A. Use
+  --resume to apply edits, --skip-panels for whole images only. Removing
+  panel_boxes from the supplied metadata restores automatic detection.
+
 Usage:
   export CT_API_KEY="ctk_..."
   python3 examples/community-chronicles.py \\
@@ -265,6 +273,22 @@ def segment_collage(im: Any) -> list[tuple[int, int, int, int]]:
         return [(x0, y0, x1, y1)]
 
     return split_box((0, 0, w, h))
+
+
+def curator_boxes(value: Any, width: int, height: int) -> list[tuple[int, int, int, int]]:
+    if not isinstance(value, list) or len(value) < 2:
+        raise ValueError("expected at least two boxes")
+    boxes: list[tuple[int, int, int, int]] = []
+    for i, box in enumerate(value, 1):
+        if not isinstance(box, list) or len(box) != 4 or any(type(n) is not int for n in box):
+            raise ValueError(f"box {i} needs four integer coordinates")
+        left, top, right, bottom = box
+        if not (0 <= left < right <= width and 0 <= top < bottom <= height):
+            raise ValueError(f"box {i} must have positive area inside {width}x{height}")
+        boxes.append((left, top, right, bottom))
+    if len(set(boxes)) != len(boxes):
+        raise ValueError("duplicate boxes")
+    return boxes
 
 
 def encode_jpeg_data_uri(im: Any, max_dim: int, quality: int = 80) -> str:
@@ -835,13 +859,6 @@ def main() -> int:
         except Exception as e:
             print(f"[resume] warning: could not read {prev_chronicles}: {e}", file=sys.stderr)
 
-    model_info = probe_models(args.base_url, api_key, args.model) if not args.render_only else None
-    if model_info:
-        nodes_str = ", ".join(model_info.get("nodes") or [])
-        print(f"[gateway] model `{args.model}` -> {model_info.get('replicas', 0)} replica(s): {nodes_str}")
-    else:
-        print(f"[gateway] targeting {args.base_url} with model `{args.model}`")
-
     # Stage 1: Preprocess, dedup fingerprints, and adaptive collage segmentation.
     source_records: list[dict[str, Any]] = []
     seen_sha: dict[str, str] = {}
@@ -862,6 +879,18 @@ def main() -> int:
         else:
             seen_sha[sha] = fpath.name
 
+        prev_ev = prev_by_file.get(fpath.name) or {}
+        same_image = prev_ev.get("sha256") == sha
+        metadata = human_events.get(fpath.name, {}).copy()
+        if not args.events and same_image:
+            metadata = (prev_ev.get("human_metadata") or {}).copy()
+            if prev_ev.get("panel_source") == "curator":
+                metadata["panel_boxes"] = prev_ev["panel_boxes"]
+        manual = "panel_boxes" in metadata and not args.skip_panels
+        override = metadata.pop("panel_boxes", None)
+        if manual and not HAS_PIL:
+            ap.error(f"{fpath.name}: panel_boxes requires Pillow")
+        panel_source = "whole" if args.skip_panels else "automatic"
         width, height = 0, 0
         dh = ""
         boxes: list[tuple[int, int, int, int]] = []
@@ -886,8 +915,19 @@ def main() -> int:
 
                     if args.skip_panels:
                         boxes = [(0, 0, width, height)]
+                    elif manual:
+                        try:
+                            boxes = curator_boxes(override, width, height)
+                        except ValueError as exc:
+                            ap.error(f"{fpath.name}: panel_boxes: {exc}")
+                        panel_source = "curator"
                     else:
                         boxes = segment_collage(im)
+
+                    if args.render_only and prev_ev and (
+                        not same_image or prev_ev.get("panel_boxes") != [list(box) for box in boxes]
+                    ):
+                        ap.error(f"{fpath.name}: image or panel_boxes changed, use --resume before --render-only")
 
                     if len(boxes) > 1:
                         ev_panel_dir = panels_root / f"{idx + 1:03d}_{re.sub(r'[^a-zA-Z0-9_-]+', '_', fpath.stem)}"
@@ -898,10 +938,14 @@ def main() -> int:
                             panel_uris.append(encode_jpeg_data_uri(crop, min(args.max_dim, 768), quality=82))
                             p_thumbs.append(encode_jpeg_data_uri(crop, 200, quality=60))
             except Exception:
+                if manual:
+                    ap.error(f"{fpath.name}: could not prepare panel_boxes for this image")
+                panel_source = "whole"
                 whole_uri = raw_file_data_uri(fpath)
                 showcase_thumbs[fpath.name] = whole_uri
                 boxes = [(0, 0, 0, 0)]
         else:
+            panel_source = "whole"
             whole_uri = raw_file_data_uri(fpath)
             showcase_thumbs[fpath.name] = whole_uri
             boxes = [(0, 0, 0, 0)]
@@ -910,9 +954,10 @@ def main() -> int:
         panel_count = max(1, len(boxes))
         total_panels += panel_count
 
-        prev_ev = prev_by_file.get(fpath.name) or {}
-        prev_sa = prev_ev.get("strategy_a")
-        prev_panels = prev_ev.get("panels") if isinstance(prev_ev.get("panels"), list) else []
+        panel_boxes = [list(box) for box in boxes]
+        same_panels = same_image and prev_ev.get("panel_boxes") == panel_boxes
+        prev_sa = prev_ev.get("strategy_a") if same_image else None
+        prev_panels = prev_ev.get("panels") if same_panels and isinstance(prev_ev.get("panels"), list) else []
 
         rec = {
             "index": idx,
@@ -922,12 +967,13 @@ def main() -> int:
             "width": width,
             "height": height,
             "panel_count": panel_count,
-            "panel_boxes": [list(b) for b in boxes],
-            "human_metadata": human_events.get(fpath.name, {}),
+            "panel_boxes": panel_boxes,
+            "panel_source": panel_source,
+            "human_metadata": metadata,
             "strategy_a": prev_sa if is_valid_task_result(prev_sa, "caption") else None,
             "panels": [],
             "strategy_c": None,
-            "_dirty": False,
+            "_dirty": not same_panels,
         }
         source_records.append(rec)
 
@@ -959,9 +1005,16 @@ def main() -> int:
                 )
 
     print(
-        f"[stage 1] {len(files)} source image(s) -> {total_panels} adaptive panel(s), "
+        f"[stage 1] {len(files)} source image(s) -> {total_panels} panel(s), "
         f"{len(vision_jobs)} vision+OCR job(s) to run ({len(exact_dups)} exact dup, {len(near_dups)} near dup)"
     )
+
+    model_info = probe_models(args.base_url, api_key, args.model) if not args.render_only else None
+    if model_info:
+        nodes_str = ", ".join(model_info.get("nodes") or [])
+        print(f"[gateway] model `{args.model}` -> {model_info.get('replicas', 0)} replica(s): {nodes_str}")
+    else:
+        print(f"[gateway] targeting {args.base_url} with model `{args.model}`")
 
     # Stage 2: Distributed Vision + OCR Fan-Out (Strategy A + Strategy B).
     t_wall0 = time.perf_counter()
@@ -1185,6 +1238,8 @@ def main() -> int:
             "narrative": hm.get("narrative") or "",
             "human_verified": bool(hm.get("human_verified", False)),
         }
+        if rec["panel_source"] == "curator":
+            template[rec["filename"]]["panel_boxes"] = rec["panel_boxes"]
     (out_dir / "events.template.json").write_text(json.dumps(template, indent=2, ensure_ascii=False), encoding="utf-8")
 
     # Build CSP-safe Win98 CommunityChronicles.exe showcase HTML (< 4 MiB).

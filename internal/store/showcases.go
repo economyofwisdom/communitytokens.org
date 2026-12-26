@@ -11,6 +11,15 @@ import (
 // another box or key.
 var ErrShowcaseOwner = errors.New("showcase belongs to another publisher")
 
+// A showcase's OwnerID is one of these prefixes and a name: the box whose owner key published it, or
+// the id of the ordinary key that did. ReleaseBox moves a box's showcases to the key that owned it,
+// or to showcaseOwnerReleased when the box had none, which no caller matches.
+const (
+	ShowcaseOwnerBox      = "box:"
+	ShowcaseOwnerKey      = "key:"
+	showcaseOwnerReleased = "released:"
+)
+
 // Showcase is a user-published community portfolio persisted across gateway restarts.
 type Showcase struct {
 	ID         string

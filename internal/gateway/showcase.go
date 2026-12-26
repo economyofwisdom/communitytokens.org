@@ -78,7 +78,7 @@ func (g *Gateway) authShowcasePublisher(ctx context.Context, w http.ResponseWrit
 		return "", "", "", false
 	}
 	if trust == trustOwner {
-		return "box:" + k.OwnerBox, k.OwnerBox, k.OwnerBox, true
+		return store.ShowcaseOwnerBox + k.OwnerBox, k.OwnerBox, k.OwnerBox, true
 	}
 	if k.OwnerBox != "" {
 		// The owner key of a disabled or missing box publishes nothing, whatever vouches it holds.
@@ -93,7 +93,7 @@ func (g *Gateway) authShowcasePublisher(ctx context.Context, w http.ResponseWrit
 	if pub == "" {
 		pub = "vouched-key"
 	}
-	return "key:" + k.ID, "", pub, true
+	return store.ShowcaseOwnerKey + k.ID, "", pub, true
 }
 
 // showcaseState holds per-publisher rate-limit timestamps; published portfolios persist in SQLite.
@@ -156,8 +156,7 @@ func (g *Gateway) listShowcase(w http.ResponseWriter, r *http.Request) {
 // Requires an active enrolled box owner key or a peer-vouched consumer API key.
 func (g *Gateway) postShowcase(w http.ResponseWriter, r *http.Request) {
 	sctx := context.WithoutCancel(r.Context())
-	ownerID, ownerBox, publisher, ok := g.authShowcasePublisher(sctx, w, r)
-	if !ok {
+	if _, _, _, ok := g.authShowcasePublisher(sctx, w, r); !ok { // before the body is read
 		return
 	}
 	var req struct {
@@ -173,6 +172,11 @@ func (g *Gateway) postShowcase(w http.ResponseWriter, r *http.Request) {
 		HTML       string         `json:"html"`
 	}
 	if !decodeJSON(w, r, maxShowcaseBody, &req) {
+		return
+	}
+	// The body may take minutes to arrive, and the key can lose its box or its vouch meanwhile.
+	ownerID, ownerBox, publisher, ok := g.authShowcasePublisher(sctx, w, r)
+	if !ok {
 		return
 	}
 	slug := strings.ToLower(strings.TrimSpace(req.Slug))

@@ -1177,7 +1177,9 @@ func (s *Store) RotateOwnerKey(ctx context.Context, name string, k Key) (string,
 // ReleaseBox deletes a box and its token so the name can be enrolled again. Its usage rows stay in
 // the ledger; its owner key loses owner priority and its connection history goes, with its online
 // and offline events; its badge awards go, revoked ones included, with their events. Every open
-// enrollment for the name expires: waiting, redeemed, and confirmed with its token uncollected.
+// enrollment for the name expires: waiting, redeemed, and confirmed with its token uncollected. Its
+// published showcases stay as they are and move to its owner key, an ordinary key from here on, so
+// the next holder of the name cannot change them.
 // sql.ErrNoRows if unknown.
 func (s *Store) ReleaseBox(ctx context.Context, name string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -1185,6 +1187,12 @@ func (s *Store) ReleaseBox(ctx context.Context, name string) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	// Ahead of the box's row, which holds the owner key.
+	if _, err := tx.ExecContext(ctx, `UPDATE showcases SET owner_box='',
+owner_id=COALESCE((SELECT ? || owner_key_id FROM boxes WHERE name=? AND owner_key_id<>''), ?) WHERE owner_id=?`,
+		ShowcaseOwnerKey, name, showcaseOwnerReleased+name, ShowcaseOwnerBox+name); err != nil {
+		return err
+	}
 	if err := changed(tx.ExecContext(ctx, `DELETE FROM boxes WHERE name=?`, name)); err != nil {
 		if errors.Is(err, ErrStale) {
 			return sql.ErrNoRows

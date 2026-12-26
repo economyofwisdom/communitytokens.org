@@ -109,6 +109,15 @@ document.addEventListener("DOMContentLoaded", () => {
   // has its socket and request id, and a local test has neither. stop is its AbortController, and
   // ended settles when the engine is done.
   let running = null;
+  let loading = false; // a model is loading
+  let joining = false; // a share is opening, up to the gateway's welcome
+
+  // syncButtons enables Run locally and Share this tab while the page has a model that no load is
+  // about to replace.
+  function syncButtons() {
+    $("bn-test-run").disabled = loading || !activeEngine;
+    $("bn-share-start").disabled = loading || joining || !activeEngine;
+  }
 
   function el(tag, cls, text) {
     const e = document.createElement(tag);
@@ -576,7 +585,14 @@ document.addEventListener("DOMContentLoaded", () => {
     const choice = $("bn-model").value;
     const loadBtn = $("bn-load");
     loadBtn.disabled = true;
+    loading = true;
+    syncButtons();
     try {
+      if (shareWS) stopSharing("Stopped sharing to load another model.");
+      if (running) { // an unloaded engine would never end its answer
+        running.stop.abort();
+        await running.ended;
+      }
       if (activeEngine && typeof activeEngine.unload === "function") {
         await activeEngine.unload();
         activeEngine = null;
@@ -629,13 +645,13 @@ document.addEventListener("DOMContentLoaded", () => {
         activeEngine = createLlama2Engine(choice, wBuf, tBuf);
       }
       say($("bn-load-status"), "Ready: " + activeEngine.modelName + " (" + activeEngine.engineLabel + ").", false);
-      $("bn-test-run").disabled = false;
-      $("bn-share-start").disabled = false;
       addLog("Model ready: " + activeEngine.modelName);
     } catch (e) {
       say($("bn-load-status"), e && e.message ? e.message : "Could not load model.", true);
     } finally {
+      loading = false;
       loadBtn.disabled = false;
+      syncButtons();
     }
   }
 
@@ -677,7 +693,7 @@ document.addEventListener("DOMContentLoaded", () => {
     } catch (e) {
       outEl.textContent = "Error: " + (e && e.message ? e.message : "generation failed");
     } finally {
-      $("bn-test-run").disabled = false;
+      syncButtons();
     }
   }
 
@@ -713,6 +729,8 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     releaseWakeLock();
     setShareUI(false, "LOCAL ONLY");
+    joining = false;
+    syncButtons();
     $("bn-endpoint-line").hidden = true;
     if (note) {
       say($("bn-share-status"), note, false);
@@ -721,7 +739,8 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   async function startSharing() {
-    if (!activeEngine) {
+    const engine = activeEngine;
+    if (!engine) {
       say($("bn-share-status"), "Load a local model first.", true);
       return;
     }
@@ -732,7 +751,8 @@ document.addEventListener("DOMContentLoaded", () => {
       return;
     }
     const displayName = $("bn-display-name").value.trim();
-    $("bn-share-start").disabled = true;
+    joining = true;
+    syncButtons();
     say($("bn-share-status"), "Verifying vouch and opening browser worker session...", false);
 
     try {
@@ -744,15 +764,22 @@ document.addEventListener("DOMContentLoaded", () => {
         },
         body: JSON.stringify({
           display_name: displayName,
-          model: activeEngine.modelName,
-          engine: activeEngine.engineLabel,
+          model: engine.modelName,
+          engine: engine.engineLabel,
         }),
       });
       const data = await resp.json().catch(() => null);
       if (!resp.ok || !data || !data.session_token) {
         const msg = data && data.error && data.error.message ? data.error.message : "Session request rejected.";
         say($("bn-share-status"), msg, true);
-        $("bn-share-start").disabled = false;
+        joining = false;
+        syncButtons();
+        return;
+      }
+      if (loading || activeEngine !== engine) {
+        say($("bn-share-status"), "The model changed. Press Share this tab again once it is ready.", true);
+        joining = false;
+        syncButtons();
         return;
       }
 
@@ -764,9 +791,9 @@ document.addEventListener("DOMContentLoaded", () => {
         ws.send(JSON.stringify({
           type: "auth",
           token: data.session_token,
-          model: activeEngine.modelName,
+          model: engine.modelName,
           display_name: displayName,
-          engine: activeEngine.engineLabel,
+          engine: engine.engineLabel,
           gpu: detectedGPU,
         }));
       });
@@ -781,6 +808,12 @@ document.addEventListener("DOMContentLoaded", () => {
         }
         if (msg.type === "welcome") {
           await acquireWakeLock();
+          if (shareWS !== ws) { // stopped meanwhile
+            releaseWakeLock();
+            return;
+          }
+          joining = false;
+          syncButtons();
           const vouched = Array.isArray(msg.vouched_by) && msg.vouched_by.length ? " · Voucher: " + msg.vouched_by.join(", ") : "";
           setShareUI(true, "LIVE · " + msg.id);
           say($("bn-share-status"), "Connected as " + msg.id + " (" + msg.trust_label + vouched + "). Keep this tab open to serve community calls.", false);
@@ -843,7 +876,8 @@ document.addEventListener("DOMContentLoaded", () => {
           shareWS = null;
           releaseWakeLock();
           setShareUI(false, "LOCAL ONLY");
-          $("bn-share-start").disabled = false;
+          joining = false;
+          syncButtons();
           $("bn-endpoint-line").hidden = true;
           const reason = ev && ev.reason ? " (" + ev.reason + ")" : "";
           say($("bn-share-status"), "Disconnected from community pool" + reason + ".", false);
@@ -853,7 +887,8 @@ document.addEventListener("DOMContentLoaded", () => {
       });
     } catch (e) {
       say($("bn-share-status"), "Could not reach the gateway.", true);
-      $("bn-share-start").disabled = false;
+      joining = false;
+      syncButtons();
     }
   }
 

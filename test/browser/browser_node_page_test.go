@@ -106,3 +106,68 @@ func TestBrowserNodeStopsACancelledAnswer(t *testing.T) {
 		p.waitPool("no tab", func(tabs []poolTab) bool { return len(tabs) == 0 })
 	}
 }
+
+// TestBrowserNodeSharesAgainAfterStop: Share this tab works again after Stop sharing.
+func TestBrowserNodeSharesAgainAfterStop(t *testing.T) {
+	p := openNodePage(t, "tab-again")
+	defer p.finish(p.s)
+	p.load("browser-ai")
+	p.typeInto("#bn-share-key", p.ownerKey)
+	first := p.share()
+	p.click("#bn-share-stop")
+	p.contains("#bn-share-pill", "LOCAL ONLY")
+	if eval[bool](p.tab, "the Share button", `document.getElementById("bn-share-start").disabled`) {
+		t.Fatal("Share this tab is disabled after Stop sharing")
+	}
+	if second := p.share(); second == first {
+		t.Errorf("the second share is still tab %s", first)
+	}
+}
+
+// TestBrowserNodeStopsSharingToLoad: loading another model ends the share first and says so, with a
+// call under way too. The next share offers the new model. After a failed load the page has no
+// model, and Share this tab waits for one.
+func TestBrowserNodeStopsSharingToLoad(t *testing.T) {
+	p := openNodePage(t, "tab-load")
+	defer p.finish(p.s)
+	p.load(webLLMModel)
+	p.typeInto("#bn-share-key", p.ownerKey)
+	tabID := p.share()
+	p.js("answer without end", `window.stubEndless = true`)
+	resp := p.call(t.Context(), tabID, strings.Replace(chatHi, "{", `{"stream":true,`, 1))
+	defer func() { _ = resp.Body.Close() }()
+	body := bufio.NewReader(resp.Body)
+	if _, err := body.ReadString('\n'); err != nil {
+		t.Fatal(err)
+	}
+
+	p.startLoad("browser-ai")
+	p.contains("#bn-share-status", "Stopped sharing")
+	p.contains("#bn-share-pill", "LOCAL ONLY")
+	p.contains("#bn-load-status", "Ready: browser-ondevice-ai")
+	p.waitPool("no tab", func(tabs []poolTab) bool { return len(tabs) == 0 })
+	if rest, _ := io.ReadAll(body); !strings.HasSuffix(string(rest), `data: {"error":{"message":"browser tab disconnected"}}`+"\n\n") {
+		t.Errorf("the call under way ended %q", rest[max(0, len(rest)-120):])
+	}
+
+	p.js("answer to the end", `window.stubEndless = false`)
+	tabID = p.share()
+	if tabs := p.pool(); len(tabs) != 1 || tabs[0].Model != "browser-ondevice-ai" {
+		t.Errorf("the pool is %+v, want one tab with browser-ondevice-ai", tabs)
+	}
+	if got := p.answer(tabID, chatHi); got != "Built-in answer." {
+		t.Errorf("the new model answered %q", got)
+	}
+
+	p.click("#bn-share-stop")
+	p.load(webLLMModel)
+	p.share()
+	p.js("fail the next load", `window.stubLoadFails = true`)
+	p.startLoad(webLLMModel)
+	p.contains("#bn-load-status", "stub load failed")
+	p.contains("#bn-share-pill", "LOCAL ONLY")
+	p.waitPool("no tab", func(tabs []poolTab) bool { return len(tabs) == 0 })
+	if !eval[bool](p.tab, "the buttons", `["bn-share-start", "bn-test-run"].every((id) => document.getElementById(id).disabled)`) {
+		t.Error("Share this tab or Run locally is enabled with no model loaded")
+	}
+}

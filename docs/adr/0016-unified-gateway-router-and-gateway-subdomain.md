@@ -39,6 +39,7 @@ Issue #166 asks for a unified OpenAI-compatible router so callers can treat the 
   - A tab's call has the safeguards of a box's call. The gateway holds up to 8 MiB of the answer for a slow caller and fails the call past that, so no word goes missing under a 200. A failed call gives the caller the error, as the reply's status or as the last event of a stream that has begun, and writes a ledger row with the status.
   - When a call ends before the tab has finished it, the gateway sends the tab `{"type":"cancel","req_id":...}` and holds its one slot until the tab's `done` or `error` for that call, for up to 90 seconds. The next caller meets a tab that is free, or a 429. A page that knows no `cancel` still sends its `done`.
   - A tab keeps a box's heartbeat: a ping every 15 seconds, and the end of the connection after 45 seconds of silence. The page does not connect again by itself, so its owner presses Share this tab.
+  - A share offers the one model it began with. Loading another model on the page stops the share first and says so.
 
 ## Consequences
 

@@ -205,7 +205,7 @@ func TestBrowserNodeSendsReportedCountsOnly(t *testing.T) {
 	p.pickFiles(tinyLlama())
 
 	none := regexp.MustCompile(` · (Local test|Served call): done in [\d.]+ s, no token count from the engine$`)
-	tabID, seen := "", map[string]bool{}
+	p.typeInto("#bn-share-key", p.ownerKey)
 	for _, c := range []struct {
 		name, model, stubUsage string
 		usage                  string // the reply's usage, "" when it has none
@@ -233,10 +233,7 @@ func TestBrowserNodeSendsReportedCountsOnly(t *testing.T) {
 		p.click("#bn-test-run")
 		checkLog("Local test")
 
-		if tabID == "" {
-			p.typeInto("#bn-share-key", p.ownerKey)
-			tabID = p.share()
-		}
+		tabID := p.share() // the load ended the last share
 		resp := p.call(t.Context(), tabID, `{"messages":[{"role":"user","content":"hi"}],"max_tokens":5,"temperature":0}`)
 		body, _ := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
@@ -250,8 +247,8 @@ func TestBrowserNodeSendsReportedCountsOnly(t *testing.T) {
 		checkLog("Served call")
 
 		rows, err := p.s.st.ListUsage(t.Context(), tabID)
-		if err != nil || len(rows) != len(seen)+1 {
-			t.Fatalf("%s: ledger holds %d rows, err %v, want %d", c.name, len(rows), err, len(seen)+1)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("%s: ledger holds %d rows, err %v, want 1", c.name, len(rows), err)
 		}
 		show := func(n *int) string {
 			if n == nil {
@@ -259,14 +256,8 @@ func TestBrowserNodeSendsReportedCountsOnly(t *testing.T) {
 			}
 			return strconv.Itoa(*n)
 		}
-		for _, row := range rows { // rows of one second come in any order
-			if seen[row.ID] {
-				continue
-			}
-			seen[row.ID] = true
-			if show(row.PromptTokens) != c.prompt || show(row.CompletionTokens) != c.completion {
-				t.Errorf("%s: ledger counts = %s and %s, want %s and %s", c.name, show(row.PromptTokens), show(row.CompletionTokens), c.prompt, c.completion)
-			}
+		if row := rows[0]; show(row.PromptTokens) != c.prompt || show(row.CompletionTokens) != c.completion {
+			t.Errorf("%s: ledger counts = %s and %s, want %s and %s", c.name, show(row.PromptTokens), show(row.CompletionTokens), c.prompt, c.completion)
 		}
 	}
 }

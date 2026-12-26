@@ -1149,12 +1149,13 @@ type unifiedResponseWriter struct {
 	w         http.ResponseWriter
 	nodeKind  string
 	attrField []byte // `"communitytokens":{"node":...,"model":...,"node_kind":...}`
+	hold      int    // the most bytes held back: maxAttrHold, and less in tests
 	mode      attrMode
 	wroteHead bool
 	seenBrace bool
 	prefixBuf []byte
 	sseBuf    []byte // the start of an unfinished stream line
-	sseLong   bool   // the unfinished stream line went past maxAttrHold, and its rest passes through
+	sseLong   bool   // the unfinished stream line went past hold, and its rest passes through
 }
 
 func newUnifiedResponseWriter(w http.ResponseWriter, box, model, nodeKind string) *unifiedResponseWriter {
@@ -1163,6 +1164,7 @@ func newUnifiedResponseWriter(w http.ResponseWriter, box, model, nodeKind string
 		w:         w,
 		nodeKind:  nodeKind,
 		attrField: append([]byte(`"communitytokens":`), enc...),
+		hold:      maxAttrHold,
 	}
 }
 
@@ -1238,7 +1240,7 @@ func (u *unifiedResponseWriter) writeJSON(p []byte) (int, error) {
 			u.prefixBuf = append(u.prefixBuf, p[i])
 			i++
 		}
-		if len(u.prefixBuf) > maxAttrHold || (i < len(p) && p[i] != '{') {
+		if len(u.prefixBuf) > u.hold || (i < len(p) && p[i] != '{') {
 			if err := u.passPrefix(p[i:]); err != nil {
 				return 0, err
 			}
@@ -1255,7 +1257,7 @@ func (u *unifiedResponseWriter) writeJSON(p []byte) (int, error) {
 		u.prefixBuf = append(u.prefixBuf, p[i])
 		i++
 	}
-	if len(u.prefixBuf) > maxAttrHold {
+	if len(u.prefixBuf) > u.hold {
 		if err := u.passPrefix(p[i:]); err != nil {
 			return 0, err
 		}
@@ -1320,7 +1322,7 @@ func (u *unifiedResponseWriter) writeSSE(p []byte) (int, error) {
 		switch {
 		case u.sseLong:
 			out.Write(part)
-		case len(u.sseBuf)+len(part) > maxAttrHold:
+		case len(u.sseBuf)+len(part) > u.hold:
 			out.Write(u.sseBuf)
 			out.Write(part)
 			u.sseBuf, u.sseLong = nil, true

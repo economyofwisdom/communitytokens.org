@@ -21,8 +21,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/coder/websocket"
-
 	"github.com/past5/communitytokens.org/internal/proto"
 	"github.com/past5/communitytokens.org/internal/store"
 )
@@ -1413,26 +1411,26 @@ func (g *Gateway) serveUnifiedBrowserChat(sctx context.Context, w http.ResponseW
 	nodes := g.listOnlineBrowserNodes()
 	var chosen *browserNode
 	var vouchers []string
+	unread := false // the database could not say whether a tab still has its vouch
 	for _, node := range nodes {
 		if wantModel != "" && wantModel != unifiedModelAuto && node.model != wantModel {
 			continue
 		}
-		_, vs, _, vStatus, _ := g.verifyBrowserWorkerKeyHash(sctx, node.keyHash)
+		vs, vStatus := g.recheckBrowserNode(sctx, node)
 		if vStatus != http.StatusOK {
-			node.failActive("vouch or key revoked")
-			node.cancel()
-			_ = node.ws.Close(websocket.StatusPolicyViolation, "vouch or key revoked")
+			unread = unread || vStatus == http.StatusInternalServerError
 			continue
 		}
-		node.callMu.Lock()
-		busy := node.busy
-		node.callMu.Unlock()
-		if busy {
+		if node.isBusy() {
 			continue
 		}
 		chosen = node
 		vouchers = vs
 		break
+	}
+	if chosen == nil && unread {
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
 	}
 	if chosen == nil {
 		writeError(w, http.StatusServiceUnavailable, "no online browser node available")

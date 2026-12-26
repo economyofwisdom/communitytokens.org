@@ -98,10 +98,26 @@ document.addEventListener("DOMContentLoaded", () => {
   let hasWebGPU = false;
   let detectedGPU = "Browser CPU";
   let builtInAvailable = false;
-  let activeEngine = null; // { kind, modelName, engineLabel, unload?, generate(messages, maxTokens, temp, onToken) }
+  // { kind, modelName, engineLabel, unload?, generate(messages, maxTokens, temp, onToken, signal) }.
+  // generate returns { content, promptTokens?, completionTokens? }: a count its engine reported or
+  // counted itself, undefined without one, never an estimate (ADR 0014). When signal aborts it ends
+  // early, with what it has or an error.
+  let activeEngine = null;
   let shareWS = null;
   let wakeLock = null;
-  let busy = false;
+  // The answer the engine is writing, null while it is idle: { ws, reqId, stop, ended }. A served call
+  // has its socket and request id, and a local test has neither. stop is its AbortController, and
+  // ended settles when the engine is done.
+  let running = null;
+  let loading = false; // a model is loading
+  let joining = false; // a share is opening, up to the gateway's welcome
+
+  // syncButtons enables Run locally and Share this tab while the page has a model that no load is
+  // about to replace.
+  function syncButtons() {
+    $("bn-test-run").disabled = loading || !activeEngine;
+    $("bn-share-start").disabled = loading || joining || !activeEngine;
+  }
 
   function el(tag, cls, text) {
     const e = document.createElement(tag);
@@ -249,8 +265,9 @@ document.addEventListener("DOMContentLoaded", () => {
           try { worker.terminate(); } catch (e) {}
         }
       },
-      async generate(messages, maxTokens, temp, onToken) {
+      async generate(messages, maxTokens, temp, onToken, signal) {
         const msgs = normalizeMessages(messages);
+        signal.addEventListener("abort", () => mlc.interruptGenerate());
         const chunks = await mlc.chat.completions.create({
           messages: msgs,
           max_tokens: Math.max(1, Math.min(maxTokens || 256, 1024)),
@@ -259,9 +276,10 @@ document.addEventListener("DOMContentLoaded", () => {
           stream_options: { include_usage: true },
         });
         let content = "";
-        let promptTokens = 0;
-        let completionTokens = 0;
+        let promptTokens;
+        let completionTokens;
         for await (const chunk of chunks) {
+          if (signal.aborted) mlc.interruptGenerate(); // WebLLM forgets an interrupt from before its first token
           const delta = chunk && chunk.choices && chunk.choices[0] && chunk.choices[0].delta
             ? (chunk.choices[0].delta.content || "")
             : "";
@@ -270,12 +288,9 @@ document.addEventListener("DOMContentLoaded", () => {
             if (onToken) onToken(delta);
           }
           if (chunk && chunk.usage) {
-            promptTokens = chunk.usage.prompt_tokens || promptTokens;
-            completionTokens = chunk.usage.completion_tokens || completionTokens;
+            if (Number.isInteger(chunk.usage.prompt_tokens)) promptTokens = chunk.usage.prompt_tokens;
+            if (Number.isInteger(chunk.usage.completion_tokens)) completionTokens = chunk.usage.completion_tokens;
           }
-        }
-        if (!completionTokens && content) {
-          completionTokens = Math.max(1, Math.round(content.length / 4));
         }
         return { content, promptTokens, completionTokens };
       },
@@ -320,6 +335,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     const tView = new DataView(tokBuf);
     const decoder = new TextDecoder("utf-8");
+    const encoder = new TextEncoder();
     let toff = 4;
     const vocab = new Array(vocabSize);
     const scores = new Float32Array(vocabSize);
@@ -343,7 +359,7 @@ document.addEventListener("DOMContentLoaded", () => {
         if (id !== undefined) {
           tokens.push(id);
         } else {
-          const bytes = new TextEncoder().encode(ch);
+          const bytes = encoder.encode(ch);
           for (const b of bytes) tokens.push(b + 3);
         }
       }
@@ -367,12 +383,12 @@ document.addEventListener("DOMContentLoaded", () => {
       return tokens;
     }
 
-    function decodeToken(prev, tok) {
+    // tokenBytes is a token's text in UTF-8. A byte token holds one byte, often a part of a character.
+    function tokenBytes(prev, tok) {
       let piece = vocab[tok] || "";
       if (prev === 1 && piece.startsWith(" ")) piece = piece.slice(1);
       const m = /^<0x([0-9A-Fa-f]{2})>$/.exec(piece);
-      if (m) return String.fromCharCode(parseInt(m[1], 16));
-      return piece;
+      return m ? Uint8Array.of(parseInt(m[1], 16)) : encoder.encode(piece);
     }
 
     const maxRow = Math.max(dim, hiddenDim);
@@ -512,28 +528,36 @@ document.addEventListener("DOMContentLoaded", () => {
       kind: "wasm-llama2",
       modelName,
       engineLabel: useWasmDot ? "WebAssembly dot_f32 (CPU)" : "Browser CPU",
-      async generate(messages, maxTokens, temp, onToken) {
+      async generate(messages, maxTokens, temp, onToken, signal) {
         const prompt = promptFromMessages(messages);
         const promptTokens = encode(prompt);
         const steps = Math.min(seqLen - 1, promptTokens.length + Math.max(1, Math.min(maxTokens || 96, 160)));
         let token = promptTokens[0];
+        const utf8 = new TextDecoder("utf-8"); // holds a character's bytes until its last one comes
         let outText = "";
+        const write = (piece) => {
+          outText += piece;
+          if (piece && onToken) onToken(piece);
+        };
         let generated = 0;
-        for (let pos = 0; pos < steps; pos++) {
+        let paused = performance.now();
+        for (let pos = 0; pos < steps && !signal.aborted; pos++) {
           forward(token, pos);
           const next = pos < promptTokens.length - 1 ? promptTokens[pos + 1] : sample(temp === undefined ? 0.7 : temp);
           if (pos >= promptTokens.length - 1) {
             if (next === 1 || next === 2) break;
-            const piece = decodeToken(token, next);
-            outText += piece;
+            write(utf8.decode(tokenBytes(token, next), { stream: true }));
             generated++;
-            if (onToken) onToken(piece);
             if (generated % 4 === 0) {
               await new Promise((r) => setTimeout(r, 0));
             }
+          } else if (performance.now() - paused > 500) { // a long prompt: let the page answer a ping or take a cancel
+            await new Promise((r) => setTimeout(r, 0));
+            paused = performance.now();
           }
           token = next;
         }
+        write(utf8.decode()); // a character cut short shows as a replacement mark
         return { content: outText, promptTokens: promptTokens.length, completionTokens: generated };
       },
     };
@@ -570,7 +594,14 @@ document.addEventListener("DOMContentLoaded", () => {
     const choice = $("bn-model").value;
     const loadBtn = $("bn-load");
     loadBtn.disabled = true;
+    loading = true;
+    syncButtons();
     try {
+      if (shareWS) stopSharing("Stopped sharing to load another model.");
+      if (running) { // an unloaded engine would never end its answer
+        running.stop.abort();
+        await running.ended;
+      }
       if (activeEngine && typeof activeEngine.unload === "function") {
         await activeEngine.unload();
         activeEngine = null;
@@ -588,25 +619,21 @@ document.addEventListener("DOMContentLoaded", () => {
           kind: "browser-ai",
           modelName: "browser-ondevice-ai",
           engineLabel: "Browser Built-in On-Device AI",
-          async generate(messages, _maxTokens, _temp, onToken) {
+          async generate(messages, _maxTokens, _temp, onToken, signal) {
             const prompt = promptFromMessages(messages);
             let full = "";
             if (typeof session.promptStreaming === "function") {
-              const stream = session.promptStreaming(prompt);
+              const stream = session.promptStreaming(prompt, { signal });
               for await (const chunk of stream) {
                 const delta = chunk.startsWith(full) ? chunk.slice(full.length) : chunk;
                 full = chunk.startsWith(full) ? chunk : full + chunk;
                 if (delta && onToken) onToken(delta);
               }
             } else {
-              full = await session.prompt(prompt);
+              full = await session.prompt(prompt, { signal });
               if (onToken) onToken(full);
             }
-            return {
-              content: full,
-              promptTokens: Math.max(1, Math.round(prompt.length / 4)),
-              completionTokens: Math.max(1, Math.round(full.length / 4)),
-            };
+            return { content: full }; // the API reports no token counts for a call
           },
         };
       } else if (choice === "local-bin-wasm") {
@@ -627,37 +654,55 @@ document.addEventListener("DOMContentLoaded", () => {
         activeEngine = createLlama2Engine(choice, wBuf, tBuf);
       }
       say($("bn-load-status"), "Ready: " + activeEngine.modelName + " (" + activeEngine.engineLabel + ").", false);
-      $("bn-test-run").disabled = false;
-      $("bn-share-start").disabled = false;
       addLog("Model ready: " + activeEngine.modelName);
     } catch (e) {
       say($("bn-load-status"), e && e.message ? e.message : "Could not load model.", true);
     } finally {
+      loading = false;
       loadBtn.disabled = false;
+      syncButtons();
+    }
+  }
+
+  // logRun writes an answer's log line, with a token count only when the engine gave one.
+  function logRun(kind, res, started, withRate) {
+    const secs = ((performance.now() - started) / 1000).toFixed(2);
+    if (!Number.isInteger(res.completionTokens)) {
+      addLog(kind + ": done in " + secs + " s, no token count from the engine");
+      return;
+    }
+    const tps = withRate && Number(secs) > 0 ? " (" + (res.completionTokens / Number(secs)).toFixed(1) + " tok/s)" : "";
+    addLog(kind + ": " + res.completionTokens + " tokens in " + secs + " s" + tps);
+  }
+
+  // run has the engine write one answer. ws and reqId are a served call's, and null for a local test.
+  async function run(ws, reqId, stop, messages, maxTokens, temp, onToken) {
+    const answer = activeEngine.generate(messages, maxTokens, temp, onToken, stop.signal);
+    running = { ws, reqId, stop, ended: answer.catch(() => {}) };
+    try {
+      return await answer;
+    } finally {
+      running = null;
     }
   }
 
   async function runLocalTest() {
-    if (!activeEngine || busy) return;
+    if (!activeEngine || running) return;
     const prompt = $("bn-test-prompt").value.trim();
     if (!prompt) return;
-    busy = true;
     $("bn-test-run").disabled = true;
     const outEl = $("bn-test-out");
     outEl.textContent = "";
     const started = performance.now();
     try {
-      const res = await activeEngine.generate([{ role: "user", content: prompt }], 256, 0.7, (delta) => {
+      const res = await run(null, null, new AbortController(), [{ role: "user", content: prompt }], 256, 0.7, (delta) => {
         outEl.textContent += delta;
       });
-      const secs = ((performance.now() - started) / 1000).toFixed(2);
-      const tps = Number(secs) > 0 ? " (" + (res.completionTokens / Number(secs)).toFixed(1) + " tok/s)" : "";
-      addLog("Local test: " + res.completionTokens + " tokens in " + secs + " s" + tps);
+      logRun("Local test", res, started, true);
     } catch (e) {
       outEl.textContent = "Error: " + (e && e.message ? e.message : "generation failed");
     } finally {
-      busy = false;
-      $("bn-test-run").disabled = false;
+      syncButtons();
     }
   }
 
@@ -693,6 +738,8 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     releaseWakeLock();
     setShareUI(false, "LOCAL ONLY");
+    joining = false;
+    syncButtons();
     $("bn-endpoint-line").hidden = true;
     if (note) {
       say($("bn-share-status"), note, false);
@@ -701,7 +748,8 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   async function startSharing() {
-    if (!activeEngine) {
+    const engine = activeEngine;
+    if (!engine) {
       say($("bn-share-status"), "Load a local model first.", true);
       return;
     }
@@ -712,7 +760,8 @@ document.addEventListener("DOMContentLoaded", () => {
       return;
     }
     const displayName = $("bn-display-name").value.trim();
-    $("bn-share-start").disabled = true;
+    joining = true;
+    syncButtons();
     say($("bn-share-status"), "Verifying vouch and opening browser worker session...", false);
 
     try {
@@ -724,15 +773,22 @@ document.addEventListener("DOMContentLoaded", () => {
         },
         body: JSON.stringify({
           display_name: displayName,
-          model: activeEngine.modelName,
-          engine: activeEngine.engineLabel,
+          model: engine.modelName,
+          engine: engine.engineLabel,
         }),
       });
       const data = await resp.json().catch(() => null);
       if (!resp.ok || !data || !data.session_token) {
         const msg = data && data.error && data.error.message ? data.error.message : "Session request rejected.";
         say($("bn-share-status"), msg, true);
-        $("bn-share-start").disabled = false;
+        joining = false;
+        syncButtons();
+        return;
+      }
+      if (loading || activeEngine !== engine) {
+        say($("bn-share-status"), "The model changed. Press Share this tab again once it is ready.", true);
+        joining = false;
+        syncButtons();
         return;
       }
 
@@ -744,9 +800,9 @@ document.addEventListener("DOMContentLoaded", () => {
         ws.send(JSON.stringify({
           type: "auth",
           token: data.session_token,
-          model: activeEngine.modelName,
+          model: engine.modelName,
           display_name: displayName,
-          engine: activeEngine.engineLabel,
+          engine: engine.engineLabel,
           gpu: detectedGPU,
         }));
       });
@@ -761,6 +817,12 @@ document.addEventListener("DOMContentLoaded", () => {
         }
         if (msg.type === "welcome") {
           await acquireWakeLock();
+          if (shareWS !== ws) { // stopped meanwhile
+            releaseWakeLock();
+            return;
+          }
+          joining = false;
+          syncButtons();
           const vouched = Array.isArray(msg.vouched_by) && msg.vouched_by.length ? " · Voucher: " + msg.vouched_by.join(", ") : "";
           setShareUI(true, "LIVE · " + msg.id);
           say($("bn-share-status"), "Connected as " + msg.id + " (" + msg.trust_label + vouched + "). Keep this tab open to serve community calls.", false);
@@ -772,15 +834,20 @@ document.addEventListener("DOMContentLoaded", () => {
           pollPool();
           return;
         }
+        if (msg.type === "cancel") { // the caller left or the call ran out of time; done or error answers it
+          if (running && running.ws === ws && running.reqId === msg.req_id) running.stop.abort();
+          return;
+        }
         if (msg.type === "req" && msg.req_id) {
-          if (busy || !activeEngine) {
+          if (running || !activeEngine) {
             ws.send(JSON.stringify({ type: "error", req_id: msg.req_id, message: "browser tab busy" }));
             return;
           }
-          busy = true;
           const started = performance.now();
+          const stop = new AbortController();
+          const stopped = "Served call: stopped before its end";
           try {
-            const res = await activeEngine.generate(msg.messages, msg.max_tokens || 256, msg.temperature, (delta) => {
+            const res = await run(ws, msg.req_id, stop, msg.messages, msg.max_tokens || 256, msg.temperature, (delta) => {
               if (ws.readyState === WebSocket.OPEN && delta) {
                 ws.send(JSON.stringify({ type: "chunk", req_id: msg.req_id, delta }));
               }
@@ -791,12 +858,12 @@ document.addEventListener("DOMContentLoaded", () => {
                 req_id: msg.req_id,
                 content: res.content,
                 finish_reason: "stop",
-                prompt_tokens: res.promptTokens,
+                prompt_tokens: res.promptTokens, // left out of the frame when undefined
                 completion_tokens: res.completionTokens,
               }));
             }
-            const secs = ((performance.now() - started) / 1000).toFixed(2);
-            addLog("Served call: " + res.completionTokens + " tokens in " + secs + " s");
+            if (stop.signal.aborted) addLog(stopped);
+            else logRun("Served call", res, started, false);
           } catch (err) {
             if (ws.readyState === WebSocket.OPEN) {
               ws.send(JSON.stringify({
@@ -805,20 +872,21 @@ document.addEventListener("DOMContentLoaded", () => {
                 message: err && err.message ? err.message : "generation failed",
               }));
             }
-            addLog("Call failed locally");
+            addLog(stop.signal.aborted ? stopped : "Call failed locally");
           } finally {
-            busy = false;
             pollPool();
           }
         }
       });
 
       ws.addEventListener("close", (ev) => {
+        if (running && running.ws === ws) running.stop.abort(); // its answer has nowhere to go
         if (shareWS === ws) {
           shareWS = null;
           releaseWakeLock();
           setShareUI(false, "LOCAL ONLY");
-          $("bn-share-start").disabled = false;
+          joining = false;
+          syncButtons();
           $("bn-endpoint-line").hidden = true;
           const reason = ev && ev.reason ? " (" + ev.reason + ")" : "";
           say($("bn-share-status"), "Disconnected from community pool" + reason + ".", false);
@@ -828,7 +896,8 @@ document.addEventListener("DOMContentLoaded", () => {
       });
     } catch (e) {
       say($("bn-share-status"), "Could not reach the gateway.", true);
-      $("bn-share-start").disabled = false;
+      joining = false;
+      syncButtons();
     }
   }
 

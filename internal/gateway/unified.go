@@ -1135,6 +1135,13 @@ const (
 	attrModeSSE
 )
 
+// maxAttrHold is the most bytes of an answer a unifiedResponseWriter holds back while it looks for
+// the place of the attribution: one stream line, or the white space at the start of a JSON answer.
+// It is as much as a call may hold for a slow consumer, and twice an agent's largest message, so a
+// line with a picture of several megabytes in it fits. A longer line passes through unchanged,
+// without the attribution; X-CT-Box, X-CT-Model and X-CT-Node-Kind still name the box.
+const maxAttrHold = maxBuffered
+
 // unifiedResponseWriter wraps an http.ResponseWriter for unified /v1 responses to attach
 // X-CT-Node-Kind and inject top-level "communitytokens":{node,model,node_kind} attribution into
 // 2xx JSON objects and SSE JSON data chunks without buffering full response bodies.
@@ -1146,7 +1153,8 @@ type unifiedResponseWriter struct {
 	wroteHead bool
 	seenBrace bool
 	prefixBuf []byte
-	sseBuf    []byte
+	sseBuf    []byte // the start of an unfinished stream line
+	sseLong   bool   // the unfinished stream line went past maxAttrHold, and its rest passes through
 }
 
 func newUnifiedResponseWriter(w http.ResponseWriter, box, model, nodeKind string) *unifiedResponseWriter {
@@ -1206,6 +1214,26 @@ func (u *unifiedResponseWriter) Write(p []byte) (int, error) {
 	return u.writeRaw(p)
 }
 
+// passPrefix sends the held start of a JSON answer, and the rest of the answer passes through.
+func (u *unifiedResponseWriter) passPrefix() error {
+	u.mode = attrModePass
+	held := u.prefixBuf
+	u.prefixBuf = nil
+	if len(held) == 0 {
+		return nil
+	}
+	_, err := u.writeRaw(held)
+	return err
+}
+
+// boundPrefix calls passPrefix once the held start is past maxAttrHold.
+func (u *unifiedResponseWriter) boundPrefix() error {
+	if len(u.prefixBuf) <= maxAttrHold {
+		return nil
+	}
+	return u.passPrefix()
+}
+
 func (u *unifiedResponseWriter) writeJSON(p []byte) (int, error) {
 	origLen := len(p)
 	i := 0
@@ -1215,15 +1243,11 @@ func (u *unifiedResponseWriter) writeJSON(p []byte) (int, error) {
 			i++
 		}
 		if i == len(p) {
-			return origLen, nil
+			return origLen, u.boundPrefix()
 		}
 		if p[i] != '{' {
-			u.mode = attrModePass
-			if len(u.prefixBuf) > 0 {
-				if _, err := u.writeRaw(u.prefixBuf); err != nil {
-					return 0, err
-				}
-				u.prefixBuf = nil
+			if err := u.passPrefix(); err != nil {
+				return 0, err
 			}
 			if _, err := u.writeRaw(p[i:]); err != nil {
 				return 0, err
@@ -1239,7 +1263,7 @@ func (u *unifiedResponseWriter) writeJSON(p []byte) (int, error) {
 		i++
 	}
 	if i == len(p) {
-		return origLen, nil
+		return origLen, u.boundPrefix()
 	}
 	u.mode = attrModePass
 	var out bytes.Buffer
@@ -1290,17 +1314,29 @@ func (u *unifiedResponseWriter) injectSSELine(line []byte) []byte {
 }
 
 func (u *unifiedResponseWriter) writeSSE(p []byte) (int, error) {
-	u.sseBuf = append(u.sseBuf, p...)
 	var out bytes.Buffer
-	for {
-		nl := bytes.IndexByte(u.sseBuf, '\n')
-		if nl < 0 {
-			break
+	for rest := p; len(rest) > 0; {
+		part, after, ended := bytes.Cut(rest, []byte("\n")) // the held bytes have no line end in them
+		rest = after
+		switch {
+		case u.sseLong:
+			out.Write(part)
+		case len(u.sseBuf)+len(part) > maxAttrHold:
+			out.Write(u.sseBuf)
+			out.Write(part)
+			u.sseBuf, u.sseLong = nil, true
+		case !ended:
+			u.sseBuf = append(u.sseBuf, part...)
+		case len(u.sseBuf) == 0:
+			out.Write(u.injectSSELine(part))
+		default:
+			out.Write(u.injectSSELine(append(u.sseBuf, part...)))
+			u.sseBuf = nil
 		}
-		line := u.sseBuf[:nl]
-		out.Write(u.injectSSELine(line))
-		out.WriteByte('\n')
-		u.sseBuf = u.sseBuf[nl+1:]
+		if ended {
+			out.WriteByte('\n')
+			u.sseLong = false
+		}
 	}
 	if out.Len() > 0 {
 		if _, err := u.writeRaw(out.Bytes()); err != nil {

@@ -98,7 +98,10 @@ document.addEventListener("DOMContentLoaded", () => {
   let hasWebGPU = false;
   let detectedGPU = "Browser CPU";
   let builtInAvailable = false;
-  let activeEngine = null; // { kind, modelName, engineLabel, unload?, generate(messages, maxTokens, temp, onToken) }
+  // { kind, modelName, engineLabel, unload?, generate(messages, maxTokens, temp, onToken) }. generate
+  // returns { content, promptTokens?, completionTokens? }: a count its engine reported or counted
+  // itself, undefined without one, never an estimate (ADR 0014).
+  let activeEngine = null;
   let shareWS = null;
   let wakeLock = null;
   let busy = false;
@@ -259,8 +262,8 @@ document.addEventListener("DOMContentLoaded", () => {
           stream_options: { include_usage: true },
         });
         let content = "";
-        let promptTokens = 0;
-        let completionTokens = 0;
+        let promptTokens;
+        let completionTokens;
         for await (const chunk of chunks) {
           const delta = chunk && chunk.choices && chunk.choices[0] && chunk.choices[0].delta
             ? (chunk.choices[0].delta.content || "")
@@ -270,12 +273,9 @@ document.addEventListener("DOMContentLoaded", () => {
             if (onToken) onToken(delta);
           }
           if (chunk && chunk.usage) {
-            promptTokens = chunk.usage.prompt_tokens || promptTokens;
-            completionTokens = chunk.usage.completion_tokens || completionTokens;
+            if (Number.isInteger(chunk.usage.prompt_tokens)) promptTokens = chunk.usage.prompt_tokens;
+            if (Number.isInteger(chunk.usage.completion_tokens)) completionTokens = chunk.usage.completion_tokens;
           }
-        }
-        if (!completionTokens && content) {
-          completionTokens = Math.max(1, Math.round(content.length / 4));
         }
         return { content, promptTokens, completionTokens };
       },
@@ -602,11 +602,7 @@ document.addEventListener("DOMContentLoaded", () => {
               full = await session.prompt(prompt);
               if (onToken) onToken(full);
             }
-            return {
-              content: full,
-              promptTokens: Math.max(1, Math.round(prompt.length / 4)),
-              completionTokens: Math.max(1, Math.round(full.length / 4)),
-            };
+            return { content: full }; // the API reports no token counts for a call
           },
         };
       } else if (choice === "local-bin-wasm") {
@@ -637,6 +633,17 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
+  // logRun writes an answer's log line, with a token count only when the engine gave one.
+  function logRun(kind, res, started, withRate) {
+    const secs = ((performance.now() - started) / 1000).toFixed(2);
+    if (!Number.isInteger(res.completionTokens)) {
+      addLog(kind + ": done in " + secs + " s, no token count from the engine");
+      return;
+    }
+    const tps = withRate && Number(secs) > 0 ? " (" + (res.completionTokens / Number(secs)).toFixed(1) + " tok/s)" : "";
+    addLog(kind + ": " + res.completionTokens + " tokens in " + secs + " s" + tps);
+  }
+
   async function runLocalTest() {
     if (!activeEngine || busy) return;
     const prompt = $("bn-test-prompt").value.trim();
@@ -650,9 +657,7 @@ document.addEventListener("DOMContentLoaded", () => {
       const res = await activeEngine.generate([{ role: "user", content: prompt }], 256, 0.7, (delta) => {
         outEl.textContent += delta;
       });
-      const secs = ((performance.now() - started) / 1000).toFixed(2);
-      const tps = Number(secs) > 0 ? " (" + (res.completionTokens / Number(secs)).toFixed(1) + " tok/s)" : "";
-      addLog("Local test: " + res.completionTokens + " tokens in " + secs + " s" + tps);
+      logRun("Local test", res, started, true);
     } catch (e) {
       outEl.textContent = "Error: " + (e && e.message ? e.message : "generation failed");
     } finally {
@@ -791,12 +796,11 @@ document.addEventListener("DOMContentLoaded", () => {
                 req_id: msg.req_id,
                 content: res.content,
                 finish_reason: "stop",
-                prompt_tokens: res.promptTokens,
+                prompt_tokens: res.promptTokens, // left out of the frame when undefined
                 completion_tokens: res.completionTokens,
               }));
             }
-            const secs = ((performance.now() - started) / 1000).toFixed(2);
-            addLog("Served call: " + res.completionTokens + " tokens in " + secs + " s");
+            logRun("Served call", res, started, false);
           } catch (err) {
             if (ws.readyState === WebSocket.OPEN) {
               ws.send(JSON.stringify({

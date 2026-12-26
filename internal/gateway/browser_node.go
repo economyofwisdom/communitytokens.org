@@ -53,6 +53,7 @@ type browserNodeTicket struct {
 	ExpiresAt   time.Time
 }
 
+// browserNodeEvent is one frame from a tab. A nil token count is one the tab's engine reported none of.
 type browserNodeEvent struct {
 	Type             string `json:"type"`
 	ReqID            string `json:"req_id,omitempty"`
@@ -60,8 +61,39 @@ type browserNodeEvent struct {
 	Content          string `json:"content,omitempty"`
 	FinishReason     string `json:"finish_reason,omitempty"`
 	Message          string `json:"message,omitempty"`
-	PromptTokens     int    `json:"prompt_tokens,omitempty"`
-	CompletionTokens int    `json:"completion_tokens,omitempty"`
+	PromptTokens     *int   `json:"prompt_tokens,omitempty"`
+	CompletionTokens *int   `json:"completion_tokens,omitempty"`
+}
+
+// tokens returns the counts the tab reported, nil for one it left out or one outside 0 to
+// browserMaxReportedTokens.
+func (ev browserNodeEvent) tokens() (prompt, completion *int) {
+	plausible := func(n *int) *int {
+		if n == nil || *n < 0 || *n > browserMaxReportedTokens {
+			return nil
+		}
+		return n
+	}
+	return plausible(ev.PromptTokens), plausible(ev.CompletionTokens)
+}
+
+// withBrowserUsage adds usage to a reply: the counts the tab reported, and their total when it
+// reported both. A reply with neither count gets no usage (ADR 0014).
+func withBrowserUsage(reply map[string]any, prompt, completion *int) map[string]any {
+	usage := map[string]any{}
+	if prompt != nil {
+		usage["prompt_tokens"] = *prompt
+	}
+	if completion != nil {
+		usage["completion_tokens"] = *completion
+	}
+	if prompt != nil && completion != nil {
+		usage["total_tokens"] = *prompt + *completion
+	}
+	if len(usage) > 0 {
+		reply["usage"] = usage
+	}
+	return reply
 }
 
 type browserNode struct {
@@ -560,19 +592,7 @@ func (g *Gateway) countOnlineBrowserTabs() int {
 	return len(g.browserNodes.nodes)
 }
 
-func (g *Gateway) recordBrowserUsage(ctx context.Context, node *browserNode, keyID, model string, started, firstTokenAt time.Time, promptToks, compToks int) {
-	var ptPtr, ctPtr *int
-	var totalToks int64
-	if promptToks > 0 && promptToks <= browserMaxReportedTokens {
-		p := promptToks
-		ptPtr = &p
-		totalToks += int64(p)
-	}
-	if compToks > 0 && compToks <= browserMaxReportedTokens {
-		c := compToks
-		ctPtr = &c
-		totalToks += int64(c)
-	}
+func (g *Gateway) recordBrowserUsage(ctx context.Context, node *browserNode, keyID, model string, started, firstTokenAt time.Time, prompt, completion *int) {
 	var ttft *int
 	if !firstTokenAt.IsZero() {
 		ms := max(int(firstTokenAt.Sub(started).Milliseconds()), 0)
@@ -580,8 +600,10 @@ func (g *Gateway) recordBrowserUsage(ctx context.Context, node *browserNode, key
 	}
 	durMS := max(int(g.now().Sub(started).Milliseconds()), 0)
 	node.callsServed.Add(1)
-	if totalToks > 0 {
-		node.tokensServed.Add(totalToks)
+	for _, n := range []*int{prompt, completion} {
+		if n != nil {
+			node.tokensServed.Add(int64(*n))
+		}
 	}
 	if err := g.st.InsertUsage(ctx, store.Usage{
 		ID:               newID(),
@@ -589,8 +611,8 @@ func (g *Gateway) recordBrowserUsage(ctx context.Context, node *browserNode, key
 		Box:              node.id,
 		KeyID:            keyID,
 		Model:            model,
-		PromptTokens:     ptPtr,
-		CompletionTokens: ctPtr,
+		PromptTokens:     prompt,
+		CompletionTokens: completion,
 		TTFTMS:           ttft,
 		DurationMS:       durMS,
 		Status:           http.StatusOK,
@@ -826,7 +848,8 @@ func (g *Gateway) serveBrowserNodeChat(w http.ResponseWriter, r *http.Request, n
 					if finish == "" {
 						finish = "stop"
 					}
-					finalChunk, _ := json.Marshal(map[string]any{
+					prompt, completion := ev.tokens()
+					finalChunk, _ := json.Marshal(withBrowserUsage(map[string]any{
 						"id":              completionID,
 						"object":          "chat.completion.chunk",
 						"created":         created,
@@ -839,17 +862,12 @@ func (g *Gateway) serveBrowserNodeChat(w http.ResponseWriter, r *http.Request, n
 							"delta":         map[string]any{},
 							"finish_reason": finish,
 						}},
-						"usage": map[string]any{
-							"prompt_tokens":     ev.PromptTokens,
-							"completion_tokens": ev.CompletionTokens,
-							"total_tokens":      ev.PromptTokens + ev.CompletionTokens,
-						},
-					})
+					}, prompt, completion))
 					_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", finalChunk)
 					if flusher != nil {
 						flusher.Flush()
 					}
-					g.recordBrowserUsage(sctx, node, callerKey.ID, model, started, firstTokenAt, ev.PromptTokens, ev.CompletionTokens)
+					g.recordBrowserUsage(sctx, node, callerKey.ID, model, started, firstTokenAt, prompt, completion)
 					return
 				case "error":
 					if !wroteAny {
@@ -890,11 +908,12 @@ func (g *Gateway) serveBrowserNodeChat(w http.ResponseWriter, r *http.Request, n
 				if finish == "" {
 					finish = "stop"
 				}
-				g.recordBrowserUsage(sctx, node, callerKey.ID, model, started, firstTokenAt, ev.PromptTokens, ev.CompletionTokens)
+				prompt, completion := ev.tokens()
+				g.recordBrowserUsage(sctx, node, callerKey.ID, model, started, firstTokenAt, prompt, completion)
 				w.Header().Set("X-CT-Box", node.id)
 				w.Header().Set("X-CT-Model", model)
 				w.Header().Set("X-CT-Node-Kind", nodeKindWasmTab)
-				writeJSON(w, http.StatusOK, map[string]any{
+				writeJSON(w, http.StatusOK, withBrowserUsage(map[string]any{
 					"id":              completionID,
 					"object":          "chat.completion",
 					"created":         created,
@@ -910,12 +929,7 @@ func (g *Gateway) serveBrowserNodeChat(w http.ResponseWriter, r *http.Request, n
 						},
 						"finish_reason": finish,
 					}},
-					"usage": map[string]any{
-						"prompt_tokens":     ev.PromptTokens,
-						"completion_tokens": ev.CompletionTokens,
-						"total_tokens":      ev.PromptTokens + ev.CompletionTokens,
-					},
-				})
+				}, prompt, completion))
 				return
 			case "error":
 				writeError(w, http.StatusBadGateway, cleanBrowserText(ev.Message, 160, "browser node error"))

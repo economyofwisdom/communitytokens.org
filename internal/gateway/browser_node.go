@@ -113,10 +113,9 @@ type browserNode struct {
 	capabilities []string
 	connectedAt  time.Time
 
-	conn    *wsConn // ws, as the hubs hold theirs
-	ws      *websocket.Conn
-	writeMu sync.Mutex
-	cancel  context.CancelFunc
+	conn   *wsConn // ws, as the hubs hold theirs
+	ws     *websocket.Conn
+	cancel context.CancelFunc
 
 	callMu sync.Mutex
 	call   *browserCall // the call that holds the tab's one slot, nil when it is free
@@ -125,10 +124,9 @@ type browserNode struct {
 	tokensServed atomic.Int64
 }
 
-func (n *browserNode) sendJSON(ctx context.Context, v any) error {
-	n.writeMu.Lock()
-	defer n.writeMu.Unlock()
-	return wsjson.Write(ctx, n.ws, v)
+// sendJSON writes v, a frame of type typ, to the tab as wsConn.send does.
+func (n *browserNode) sendJSON(ctx context.Context, timeout time.Duration, typ string, v any) error {
+	return n.conn.send(ctx, timeout, typ, func(ctx context.Context) error { return wsjson.Write(ctx, n.ws, v) })
 }
 
 // tabError is why a tab's call failed: the status for the caller and the ledger, and the message.
@@ -204,9 +202,7 @@ func (g *Gateway) endBrowserCall(ctx context.Context, node *browserNode, c *brow
 	}
 	g.hub.AfterFunc(browserCancelWait, func() { node.release(c) })
 	go func() {
-		_ = node.conn.send(ctx, g.hub.SendTimeout, "cancel", func(ctx context.Context) error {
-			return wsjson.Write(ctx, node.ws, map[string]any{"type": "cancel", "req_id": c.reqID})
-		}) // a failed write closes the websocket
+		_ = node.sendJSON(ctx, g.hub.SendTimeout, "cancel", map[string]any{"type": "cancel", "req_id": c.reqID}) // a failed write closes the websocket
 	}()
 }
 
@@ -623,7 +619,7 @@ func (g *Gateway) serveBrowserAgent(w http.ResponseWriter, r *http.Request) {
 		g.browserNodes.mu.Unlock()
 	}()
 
-	if err := node.sendJSON(ctx, map[string]any{
+	if err := node.sendJSON(ctx, g.hub.SendTimeout, "welcome", map[string]any{
 		"type":        "welcome",
 		"id":          node.id,
 		"node_kind":   nodeKindWasmTab,
@@ -640,9 +636,7 @@ func (g *Gateway) serveBrowserAgent(w http.ResponseWriter, r *http.Request) {
 	var beat sync.WaitGroup
 	node.conn.open(g.now())
 	node.conn.startHeartbeat(&beat, g.hub.pulse(), func() string { return "" }, func() error {
-		pctx, pcancel := context.WithTimeout(ctx, 5*time.Second)
-		defer pcancel()
-		return node.sendJSON(pctx, map[string]any{"type": "ping"}) // a failed write closes the websocket
+		return node.sendJSON(ctx, g.hub.SendTimeout, "ping", map[string]any{"type": "ping"}) // a failed write closes the websocket
 	})
 	defer func() {
 		cancel()
@@ -920,9 +914,7 @@ func (g *Gateway) serveBrowserNodeChat(w http.ResponseWriter, r *http.Request, n
 		record(status, nil, nil)
 	}
 
-	callCtx, callCancel := context.WithTimeout(ctx, browserCallTimeout)
-	defer callCancel()
-	if err := node.sendJSON(callCtx, map[string]any{
+	if err := node.sendJSON(sctx, g.hub.SendTimeout, "req", map[string]any{
 		"type":        "req",
 		"req_id":      reqID,
 		"model":       model,

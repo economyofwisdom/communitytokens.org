@@ -23,6 +23,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
@@ -44,7 +45,7 @@ import (
 // scripts/build.sh stamps both with
 // -ldflags "-X github.com/past5/communitytokens.org/internal/agent.Version=... -X ...agent.Revision=...".
 var (
-	Version  = "0.1.24"
+	Version  = "0.1.25"
 	Revision = "dev"
 )
 
@@ -1436,8 +1437,9 @@ func validBox(s string) bool {
 
 // prepare reads the engine at the configuration's address for the shared models and builds the
 // relay and the card the hello carries. Run calls it at start, and reload again when a new
-// enrollment shares other models or another engine address; no session is open then, so nothing
-// reads the relay or the card while prepare replaces them. Request numbers carry on.
+// enrollment changes more than the token and the controls, such as the models or the engine
+// address; no session is open then, so nothing reads the relay or the card while prepare replaces
+// them. Request numbers carry on.
 func (r *runner) prepare(ctx context.Context) error {
 	env, cfg := r.env, r.cfg
 	base := strings.TrimSuffix(cfg.EngineBaseURL, "/")
@@ -1477,26 +1479,15 @@ func (r *runner) prepare(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("reading this computer's hardware: %w", err)
 	}
-	allowTools := cfg.AllowTools || env.AllowTools
-	if env.AllowToolsSet {
-		allowTools = env.AllowTools
-	}
-	allowEndpoints := proto.NormalizeCapabilities(cfg.AllowEndpoints)
-	if env.AllowEndpointsSet {
-		allowEndpoints = proto.NormalizeCapabilities(env.AllowEndpoints)
-	}
-	epSet := map[string]bool{}
-	for _, ep := range allowEndpoints {
-		epSet[ep] = true
-	}
+	c := r.controls()
 	old := r.relay
 	keep := "" // the model to preload: the first shared one, on Ollama with a keep-alive (warm.go)
 	if env.Preload && info.Name == proto.EngineOllama && env.KeepAlive > 0 {
 		keep = shared[0].Name
 	}
 	r.relay = &relay{base: base, client: client, shared: map[string]bool{}, native: nativeModels(info, shared, numCtx),
-		keepAlive: env.KeepAlive, ollama: info.Name == proto.EngineOllama, v1Off: info.Name == proto.EngineOllama && atLeast(info.Version, 0, 12, 4), warm: keep, now: env.Now, allowTools: allowTools,
-		endpoints: epSet, say: r.say, keptAt: map[string]time.Time{}}
+		keepAlive: env.KeepAlive, ollama: info.Name == proto.EngineOllama, v1Off: info.Name == proto.EngineOllama && atLeast(info.Version, 0, 12, 4), warm: keep, now: env.Now, allowTools: c.allowTools,
+		endpoints: c.endpointSet(), say: r.say, keptAt: map[string]time.Time{}}
 	r.preload = keep
 	if old != nil {
 		r.relay.seq.Store(old.seq.Load())
@@ -1504,20 +1495,9 @@ func (r *runner) prepare(ctx context.Context) error {
 	for _, m := range shared {
 		r.relay.shared[m.Name] = true
 	}
-	vouchedOnly := cfg.VouchedOnly || env.VouchedOnly
-	if env.VouchedOnlySet {
-		vouchedOnly = env.VouchedOnly
-	}
 	r.say("engine: %s", engineLine(info))
 	r.say("%s", serverSideToolWarning)
-	for _, line := range shareSummaryLines(shareSummary{
-		Models:         modelNames(shared),
-		AllowEndpoints: allowEndpoints,
-		AllowTools:     allowTools,
-		VouchedOnly:    vouchedOnly,
-	}, true) {
-		r.say("%s", line)
-	}
+	r.sayShared(c, shared)
 	served, why := true, ""
 	if len(r.relay.native) > 0 {
 		served, why = nativeChat(ctx, env, r.say, client, info, base)
@@ -1544,12 +1524,68 @@ func (r *runner) prepare(ctx context.Context) error {
 	if keep != "" {
 		r.say("%s: loads once connected and stays loaded while idle (--no-preload turns this off)", keep)
 	}
-	caps := filterCapabilities(engine.ProbeCapabilities(ctx, client, info), allowEndpoints)
+	r.probed = engine.ProbeCapabilities(ctx, client, info)
 	r.card = proto.Card{Hostname: env.Hostname(), Hardware: hwInfo, Engine: info, Models: shared, AgentVersion: Version,
-		Slots: env.Slots, Capabilities: caps, AllowTools: allowTools, VouchedOnly: vouchedOnly}
+		Slots: env.Slots, Capabilities: filterCapabilities(r.probed, c.endpoints), AllowTools: c.allowTools, VouchedOnly: c.vouchedOnly}
 	r.engineDown.Store(false)
 	r.report(engineDetected(r.card))
 	return nil
+}
+
+// controls are the producer's choices of who may call the box and for what: the configuration's,
+// or run's own flags where they were passed.
+type controls struct {
+	allowTools  bool
+	endpoints   []string // normalized; empty allows every endpoint
+	vouchedOnly bool
+}
+
+// controls reads them from the configuration run holds and run's flags.
+func (r *runner) controls() controls {
+	env, cfg := r.env, r.cfg
+	c := controls{allowTools: cfg.AllowTools || env.AllowTools, endpoints: proto.NormalizeCapabilities(cfg.AllowEndpoints),
+		vouchedOnly: cfg.VouchedOnly || env.VouchedOnly}
+	if env.AllowToolsSet {
+		c.allowTools = env.AllowTools
+	}
+	if env.AllowEndpointsSet {
+		c.endpoints = proto.NormalizeCapabilities(env.AllowEndpoints)
+	}
+	if env.VouchedOnlySet {
+		c.vouchedOnly = env.VouchedOnly
+	}
+	return c
+}
+
+// endpointSet is the endpoints as the relay looks them up.
+func (c controls) endpointSet() map[string]bool {
+	set := map[string]bool{}
+	for _, ep := range c.endpoints {
+		set[ep] = true
+	}
+	return set
+}
+
+// applyControls puts the controls on the relay and the card prepare built, with no read of the
+// engine. As for prepare, no session is open then.
+func (r *runner) applyControls() {
+	c := r.controls()
+	r.relay.allowTools, r.relay.endpoints = c.allowTools, c.endpointSet()
+	r.card.Capabilities = filterCapabilities(r.probed, c.endpoints)
+	r.card.AllowTools, r.card.VouchedOnly = c.allowTools, c.vouchedOnly
+	r.sayShared(c, r.card.Models)
+}
+
+// sayShared prints what the box shares, and under which controls.
+func (r *runner) sayShared(c controls, shared []proto.Model) {
+	for _, line := range shareSummaryLines(shareSummary{
+		Models:         modelNames(shared),
+		AllowEndpoints: c.endpoints,
+		AllowTools:     c.allowTools,
+		VouchedOnly:    c.vouchedOnly,
+	}, true) {
+		r.say("%s", line)
+	}
 }
 
 // engineDetected is the engine_detected report for card.
@@ -1584,6 +1620,7 @@ type runner struct {
 	cfg    Config
 	server string
 	card   proto.Card
+	probed []string // the endpoints the engine serves, before the producer's allowlist
 	relay  *relay
 	mu     sync.Mutex // card's models, while a session reads the card and rescan replaces them
 	// listDown records that the last rescan could not read the engine's models; only the rescan
@@ -1702,10 +1739,11 @@ const rereads = 2
 // while run is open saves a new token there at enroll's next poll after Confirm, and Confirm drops
 // this connection; the wait before reload covers that poll. When the file still holds the refused
 // token, the poll may be late, so reload reads it again after the poll interval plus 1 s, at most
-// rereads times. Run takes the new enrollment for the same box on the same server: the new token,
-// and when the shared models or the engine address changed, those too, reading the engine again
-// (prepare). It ends when the file names another box or server. It returns errStopped when ctx
-// ends, or the wait fails, while it waits or reads the engine.
+// rereads times. Run takes the whole new enrollment for the same box on the same server, so it
+// serves as a restart would: a new token alone changes nothing else, changed controls go on the
+// relay and the card (applyControls), and any other change reads the engine again (prepare), a
+// field added to Config later included. It ends when the file names another box or server. It
+// returns errStopped when ctx ends, or the wait fails, while it waits or reads the engine.
 func (r *runner) reload(ctx context.Context) error {
 	gone := "the gateway no longer accepts this computer's box token for " + r.cfg.Box
 	cfg, err := LoadConfig(r.env.ConfigPath)
@@ -1726,8 +1764,17 @@ func (r *runner) reload(ctx context.Context) error {
 	case !r.sameServer(cfg.Server) || cfg.Box != r.cfg.Box:
 		return refused(r.env.ConfigPath + " now names another box or server; start ct-agent run again")
 	}
-	if cfg.EngineBaseURL == r.cfg.EngineBaseURL && slices.Equal(cfg.Models, r.cfg.Models) && cfg.ShareAll == r.cfg.ShareAll {
-		r.cfg.Token = cfg.Token
+	was := r.cfg // takes the new fields one kind at a time; once it equals cfg, that kind is all that changed
+	was.Server, was.Token, was.TokenFromSupervisor = cfg.Server, cfg.Token, cfg.TokenFromSupervisor
+	if reflect.DeepEqual(was, cfg) {
+		r.cfg = cfg
+		return nil
+	}
+	was.AllowTools, was.AllowEndpoints, was.VouchedOnly = cfg.AllowTools, cfg.AllowEndpoints, cfg.VouchedOnly
+	if reflect.DeepEqual(was, cfg) {
+		r.say("%s holds a new enrollment for %s with other controls", r.env.ConfigPath, cfg.Box)
+		r.cfg = cfg
+		r.applyControls()
 		return nil
 	}
 	if err := checkEngineURL(cfg.EngineBaseURL); err != nil {

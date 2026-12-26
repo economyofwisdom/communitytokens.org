@@ -156,8 +156,7 @@ func (g *Gateway) listShowcase(w http.ResponseWriter, r *http.Request) {
 // Requires an active enrolled box owner key or a peer-vouched consumer API key.
 func (g *Gateway) postShowcase(w http.ResponseWriter, r *http.Request) {
 	sctx := context.WithoutCancel(r.Context())
-	ownerID, ownerBox, publisher, ok := g.authShowcasePublisher(sctx, w, r) // before the body is read
-	if !ok {
+	if _, _, _, ok := g.authShowcasePublisher(sctx, w, r); !ok { // before the body is read
 		return
 	}
 	var req struct {
@@ -176,7 +175,8 @@ func (g *Gateway) postShowcase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The body may take minutes to arrive, and the key can lose its box or its vouch meanwhile.
-	if ownerID, ownerBox, publisher, ok = g.authShowcasePublisher(sctx, w, r); !ok {
+	ownerID, ownerBox, publisher, ok := g.authShowcasePublisher(sctx, w, r)
+	if !ok {
 		return
 	}
 	slug := strings.ToLower(strings.TrimSpace(req.Slug))

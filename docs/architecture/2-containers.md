@@ -141,7 +141,7 @@ This container runs on a gateway other than the hub, so it runs nowhere until th
 | Responsibility | Gives a producer's computer the installer and the agent binary that the page's install command asks for | `internal/gateway/enroll.go:293-295`, `deploy/install.sh:1-10` |
 | Listens on | Served through the gateway's public listener at `GET /install.sh` and `GET /dl/{file}`. A name must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`, and `os.OpenRoot` refuses any path that resolves outside the folder, symlinks included | `internal/gateway/api.go:162-163`, `internal/gateway/api.go:1146-1188` |
 | Talks to | Read by the gateway; fetched by `curl` in the producer's terminal and then by `install.sh` | `deploy/install.sh:84-89` |
-| Data it holds | `install.sh`, `SHA256SUMS`, six agent builds (`ct-agent-darwin-arm64`, `ct-agent-darwin-amd64`, `ct-agent-linux-arm64`, `ct-agent-linux-amd64`, `ct-agent-windows-amd64.exe`, `ct-agent-windows-arm64.exe`) and four Execution Node builds (`ct-exec-darwin-arm64`, `ct-exec-darwin-amd64`, `ct-exec-linux-arm64`, `ct-exec-linux-amd64`) | `deploy/remote.sh:65-67`, `scripts/build.sh:58-66` |
+| Data it holds | `install.sh`, `SHA256SUMS`, the licence texts `LICENSE` and `THIRD_PARTY_NOTICES` (ADR 0067), six agent builds (`ct-agent-darwin-arm64`, `ct-agent-darwin-amd64`, `ct-agent-linux-arm64`, `ct-agent-linux-amd64`, `ct-agent-windows-amd64.exe`, `ct-agent-windows-arm64.exe`) and four Execution Node builds (`ct-exec-darwin-arm64`, `ct-exec-darwin-amd64`, `ct-exec-linux-arm64`, `ct-exec-linux-amd64`) | `deploy/remote.sh:65-67`, `scripts/build.sh:58-66` |
 
 ### ct-agent
 

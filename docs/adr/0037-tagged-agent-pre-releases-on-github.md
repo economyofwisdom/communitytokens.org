@@ -45,7 +45,8 @@ private repository, are available on the Free plan.
   `ct-agent-{darwin,linux}-{arm64,amd64}`,
   `ct-agent-windows-{amd64,arm64}.exe` (ADR 0031),
   `ct-exec-{darwin,linux}-{arm64,amd64}`, `ct-gateway-linux-arm64`,
-  `install.sh` and `SHA256SUMS`: the names the site serves under `/dl/`, so
+  `install.sh`, `LICENSE` and `THIRD_PARTY_NOTICES` (ADR 0067), and
+  `SHA256SUMS`: the names the site serves under `/dl/`, so
   `install.sh` can later read either. A file `scripts/build.sh` adds joins
   the release with no edit to the workflow.
 - `scripts/build.sh` stays the one build recipe. `CT_VERSION`, when set,

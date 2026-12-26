@@ -1270,7 +1270,8 @@ func (g *Gateway) serveFile(w http.ResponseWriter, r *http.Request, name string)
 		return
 	}
 	ct := "application/octet-stream"
-	if strings.HasSuffix(name, ".sh") || strings.HasSuffix(name, ".txt") || name == "SHA256SUMS" {
+	if strings.HasSuffix(name, ".sh") || strings.HasSuffix(name, ".txt") ||
+		name == "SHA256SUMS" || name == "LICENSE" || name == "THIRD_PARTY_NOTICES" {
 		ct = "text/plain; charset=utf-8"
 	}
 	w.Header().Set("Content-Type", ct)

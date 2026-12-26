@@ -75,6 +75,8 @@ readonly COPY_LATE_SECONDS=$((36 * 3600))
 readonly AGENTS="ct-agent-darwin-arm64 ct-agent-darwin-amd64 ct-agent-linux-arm64 ct-agent-linux-amd64
 	ct-agent-windows-amd64.exe ct-agent-windows-arm64.exe"
 readonly EXECS="ct-exec-darwin-arm64 ct-exec-darwin-amd64 ct-exec-linux-arm64 ct-exec-linux-amd64"
+# The licence texts scripts/build.sh ships with the binaries (ADR 0067).
+readonly LICENCES="LICENSE THIRD_PARTY_NOTICES"
 
 say() { printf '  %s\n' "$*"; }
 die() {
@@ -600,7 +602,7 @@ release() {
 	[[ "${rev}" =~ ^[0-9a-f]{7}$ ]] || die "revision ${rev} is not a 7-character commit"
 	cd "${dir}"
 	sha256sum --check --quiet --strict SHA256SUMS || die "the uploaded files do not match SHA256SUMS; nothing switched"
-	for f in ct-gateway-linux-arm64 ${AGENTS} ${EXECS} install.sh; do
+	for f in ct-gateway-linux-arm64 ${AGENTS} ${EXECS} install.sh ${LICENCES}; do
 		grep -q "  ${f}\$" SHA256SUMS || die "SHA256SUMS does not list ${f}; nothing switched"
 	done
 	said=$(./ct-gateway-linux-arm64 version)
@@ -617,7 +619,7 @@ release() {
 	rel=${RELEASES}/${name}
 	install -d -m 0755 -o root -g root "${rel}" "${rel}/dl" "${rel}/config"
 	install -m 0755 -o root -g root ct-gateway-linux-arm64 "${rel}/ct-gateway"
-	for f in ${AGENTS} ${EXECS} install.sh SHA256SUMS; do install -m 0644 -o root -g root "${f}" "${rel}/dl/${f}"; done
+	for f in ${AGENTS} ${EXECS} install.sh ${LICENCES} SHA256SUMS; do install -m 0644 -o root -g root "${f}" "${rel}/dl/${f}"; done
 	# The units and Caddyfile this release runs under, which a rollback to it puts back.
 	for f in ${CONFIG_FILES}; do install -m 0644 -o root -g root "${f}" "${rel}/config/${f}"; done
 	# The nightly copy's script and units too. Its backup.env stays the host's: the bucket outlives a

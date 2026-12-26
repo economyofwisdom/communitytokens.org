@@ -41,7 +41,7 @@ const AdminUsage = `usage: ct-gateway admin [--db PATH] COMMAND
   box-off NAME             switch a box off: its agent is dropped within 15 s and refused with 503 until box-on; its card shows offline and its ledger rows stay
   box-on NAME              switch a box back on: a running agent connects again at its next try, within 30 s
   rotate-owner-key NAME    issue a new owner key for a box and disable the old one; badges, token and ledger stay
-  release-name NAME        delete a box, its token and its badges so the name can be enrolled again; its ledger rows stay
+  release-name NAME        delete a box, its token and its badges so the name can be enrolled again; its ledger rows and showcase pages stay
   award NAME BADGE [NOTE]  grant an admin badge (eow-founder, eow-member or community-builder), or restore one revoked
   revoke NAME BADGE        revoke a box's badge; the rules leave a revoked badge revoked
   badges NAME              list a box's badges, revoked ones marked
@@ -482,7 +482,7 @@ func runAdmin(ctx context.Context, st *store.Store, args []string, out io.Writer
 		} else if err != nil {
 			return err
 		}
-		return done("box %s released with its badges; its ledger rows stay and its agent is dropped within 15 seconds\n", a)
+		return done("box %s released with its badges; its ledger rows and showcase pages stay and its agent is dropped within 15 seconds\n", a)
 	case "award":
 		if len(rest) < 2 {
 			return fmt.Errorf("award needs NAME and BADGE, and takes a NOTE after them\n%s", AdminUsage)

@@ -78,7 +78,7 @@ func (g *Gateway) authShowcasePublisher(ctx context.Context, w http.ResponseWrit
 		return "", "", "", false
 	}
 	if trust == trustOwner {
-		return "box:" + k.OwnerBox, k.OwnerBox, k.OwnerBox, true
+		return store.ShowcaseOwnerBox + k.OwnerBox, k.OwnerBox, k.OwnerBox, true
 	}
 	if k.OwnerBox != "" {
 		// The owner key of a disabled or missing box publishes nothing, whatever vouches it holds.
@@ -93,7 +93,7 @@ func (g *Gateway) authShowcasePublisher(ctx context.Context, w http.ResponseWrit
 	if pub == "" {
 		pub = "vouched-key"
 	}
-	return "key:" + k.ID, "", pub, true
+	return store.ShowcaseOwnerKey + k.ID, "", pub, true
 }
 
 // showcaseState holds per-publisher rate-limit timestamps; published portfolios persist in SQLite.

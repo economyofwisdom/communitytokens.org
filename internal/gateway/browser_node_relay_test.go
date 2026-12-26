@@ -385,3 +385,48 @@ func TestBrowserNodeSilentTabIsDropped(t *testing.T) {
 		})
 	}
 }
+
+// TestBrowserNodeStaysThroughAFailedVouchRead: a database error while a call checks the tab's vouch
+// is the gateway's 500. The tab stays and serves the next call.
+func TestBrowserNodeStaysThroughAFailedVouchRead(t *testing.T) {
+	for _, route := range []string{"direct", "pool"} {
+		t.Run(route, func(t *testing.T) {
+			e := newGatewayEnv(t, nil, quietHub)
+			e.enroll("sev", testCard("sev-mac"), "")
+			const tabKey = "ctk_tab_sharer"
+			if err := e.st.InsertKey(t.Context(), store.Key{ID: "key_tab_sharer", Hash: hashSecret(tabKey), Label: "tabsh1", CreatedAt: time.Now()}); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.st.AddVouch(t.Context(), store.VouchSubjectKey, "key_tab_sharer", "sev", time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			tab := shareTab(t, e, tabKey, true)
+			caller := issueConsumerKey(t, e)
+			call := func() apiResp {
+				path, body := "/api/browser-nodes/"+tab.id+"/v1/chat/completions", map[string]any{"messages": []any{map[string]string{"role": "user", "content": "hi"}}}
+				if route == "pool" {
+					path, body["model"] = "/v1/chat/completions", "browser:auto"
+				}
+				return e.do(http.MethodPost, path, body, "Authorization", "Bearer "+caller)
+			}
+			e.exec(`ALTER TABLE vouches RENAME TO gone`)
+			call().wantError(t, http.StatusInternalServerError, "internal error")
+			e.exec(`ALTER TABLE gone RENAME TO vouches`)
+
+			go func() {
+				f := <-tab.frames
+				_ = wsjson.Write(t.Context(), tab.ws, chunkFrame(f.ReqID, "still here"))
+				_ = wsjson.Write(t.Context(), tab.ws, doneFrame(f.ReqID))
+			}()
+			if got := call().want(t, http.StatusOK); !strings.Contains(string(got.body), "still here") {
+				t.Errorf("the call after the error got %s", got.body)
+			}
+
+			if err := e.st.RevokeVouch(t.Context(), store.VouchSubjectKey, "key_tab_sharer", "sev", time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			call().want(t, http.StatusServiceUnavailable)
+			waitClosed(t, "the tab with no vouch to be disconnected", tab.gone)
+		})
+	}
+}

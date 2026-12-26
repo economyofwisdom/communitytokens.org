@@ -748,6 +748,19 @@ func (g *Gateway) listBrowserNodeModels(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
+// recheckBrowserNode checks the key and vouches behind a tab for a call and returns its vouchers and
+// the status of verifyBrowserWorkerKeyHash. A refusal, 401 or 403, disconnects the tab. A database
+// error, 500, says nothing about the tab, which stays.
+func (g *Gateway) recheckBrowserNode(ctx context.Context, node *browserNode) (vouchers []string, status int) {
+	_, vouchers, _, status, _ = g.verifyBrowserWorkerKeyHash(ctx, node.keyHash)
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		node.failActive("vouch or key revoked")
+		node.cancel()
+		_ = node.ws.Close(websocket.StatusPolicyViolation, "vouch or key revoked")
+	}
+	return vouchers, status
+}
+
 // proxyBrowserNodeChat relays an explicit opt-in OpenAI-compatible chat completion to one live
 // vouched browser node. It never intercepts default box routing and enforces slots=1 + live vouch
 // revocation checks before forwarding.
@@ -792,11 +805,13 @@ func (g *Gateway) proxyBrowserNodeChat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Re-check that the browser worker's key and vouch(es) are still active before forwarding.
-	_, vouchers, _, vStatus, _ := g.verifyBrowserWorkerKeyHash(sctx, node.keyHash)
-	if vStatus != http.StatusOK {
-		node.failActive("vouch or key revoked")
-		node.cancel()
-		_ = node.ws.Close(websocket.StatusPolicyViolation, "vouch or key revoked")
+	vouchers, vStatus := g.recheckBrowserNode(sctx, node)
+	switch vStatus {
+	case http.StatusOK:
+	case http.StatusInternalServerError:
+		writeError(w, vStatus, "internal error")
+		return
+	default:
 		writeError(w, http.StatusServiceUnavailable, "browser node is no longer vouched")
 		return
 	}

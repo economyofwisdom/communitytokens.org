@@ -1766,6 +1766,9 @@ func (r *runner) reload(ctx context.Context) error {
 	}
 	was := r.cfg // takes the new fields one kind at a time; once it equals cfg, that kind is all that changed
 	was.Server, was.Token, was.TokenFromSupervisor = cfg.Server, cfg.Token, cfg.TokenFromSupervisor
+	if slices.Equal(was.Models, cfg.Models) {
+		was.Models = cfg.Models // [] and null both share no model, and DeepEqual tells them apart
+	}
 	if reflect.DeepEqual(was, cfg) {
 		r.cfg = cfg
 		return nil

@@ -246,3 +246,31 @@ func TestReenrollChangesControlsWhileRunning(t *testing.T) {
 		}
 	}
 }
+
+// TestReloadTakesTokenWithNoModels: a configuration that shares no model may say so with [] or with
+// null, as enroll writes it. The two are the same setting, so the run takes the new token without
+// reading the engine, stopped here, and goes on.
+func TestReloadTakesTokenWithNoModels(t *testing.T) {
+	eng := newPictureEngine(t)
+	env, out := newTestEnv(t, "")
+	env, err := env.withDefaults()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{Server: "http://127.0.0.1:1", Box: "sevslaptop", Token: "ctt_test", Models: []string{}, EngineBaseURL: eng.URL}
+	if err := SaveConfig(env.ConfigPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	r := &runner{env: env, cfg: loadTestConfig(t, env), server: cfg.Server}
+	if err := r.prepare(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	eng.Close()
+	cfg.Token, cfg.Models = "ctt_new", nil
+	if err := SaveConfig(env.ConfigPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.reload(t.Context()); err != nil || r.cfg.Token != "ctt_new" {
+		t.Fatalf("reload: %v, token taken: %v\n%s", err, r.cfg.Token == "ctt_new", out)
+	}
+}

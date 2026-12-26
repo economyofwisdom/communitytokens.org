@@ -1,0 +1,306 @@
+package gateway
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+
+	"github.com/past5/communitytokens.org/internal/store"
+)
+
+const relayTabModel = "stories15M-wasm"
+
+// tabFrame is a frame the gateway sent to a relayTab.
+type tabFrame struct {
+	Type      string `json:"type"`
+	ReqID     string `json:"req_id"`
+	MaxTokens int    `json:"max_tokens"`
+}
+
+// relayTab is a shared browser tab whose frames the test reads and writes itself.
+type relayTab struct {
+	t      *testing.T
+	id     string
+	ws     *websocket.Conn
+	frames chan tabFrame // every frame after welcome but the pings
+	gone   chan struct{} // closed when the socket has ended
+}
+
+// shareTab shares a tab on ownerKey. pongs says that it answers the gateway's pings.
+func shareTab(t *testing.T, e *gwEnv, ownerKey string, pongs bool) *relayTab {
+	t.Helper()
+	var sess struct {
+		ID           string `json:"id"`
+		SessionToken string `json:"session_token"`
+	}
+	e.do(http.MethodPost, "/api/browser-nodes/session", map[string]string{"model": relayTabModel}, "Authorization", "Bearer "+ownerKey).
+		want(t, http.StatusCreated).decode(t, &sess)
+	ws, resp, err := websocket.Dial(t.Context(), "ws"+strings.TrimPrefix(e.srv.URL, "http")+"/agent/browser", nil)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	if err != nil {
+		t.Fatalf("dial /agent/browser: %v", err)
+	}
+	t.Cleanup(func() { _ = ws.CloseNow() })
+	tab := &relayTab{t: t, id: sess.ID, ws: ws, frames: make(chan tabFrame, 16), gone: make(chan struct{})}
+	tab.send(map[string]any{"type": "auth", "token": sess.SessionToken})
+	var welcome tabFrame
+	if err := wsjson.Read(t.Context(), ws, &welcome); err != nil || welcome.Type != "welcome" {
+		t.Fatalf("welcome = %+v, err = %v", welcome, err)
+	}
+	go func() {
+		defer close(tab.gone)
+		for {
+			var f tabFrame
+			if err := wsjson.Read(t.Context(), ws, &f); err != nil {
+				return
+			}
+			if f.Type != "ping" {
+				tab.frames <- f
+			} else if pongs {
+				_ = wsjson.Write(t.Context(), ws, map[string]any{"type": "pong"})
+			}
+		}
+	}()
+	return tab
+}
+
+func (tab *relayTab) send(frames ...map[string]any) {
+	tab.t.Helper()
+	for _, f := range frames {
+		if err := wsjson.Write(tab.t.Context(), tab.ws, f); err != nil {
+			tab.t.Fatalf("tab frame: %v", err)
+		}
+	}
+}
+
+// next is the gateway's next frame, which must be of type typ.
+func (tab *relayTab) next(typ string) tabFrame {
+	tab.t.Helper()
+	select {
+	case f := <-tab.frames:
+		if f.Type != typ {
+			tab.t.Fatalf("the tab got %+v, want a %s frame", f, typ)
+		}
+		return f
+	case <-time.After(3 * time.Second):
+		tab.t.Fatalf("the tab got no %s frame", typ)
+	}
+	return tabFrame{}
+}
+
+// taken returns once the gateway has taken every frame sent so far: it reads them in order, and a
+// websocket ping after them.
+func (tab *relayTab) taken() {
+	tab.t.Helper()
+	if err := tab.ws.Ping(tab.t.Context()); err != nil {
+		tab.t.Fatalf("websocket ping: %v", err)
+	}
+}
+
+func chunkFrame(id, delta string) map[string]any {
+	return map[string]any{"type": "chunk", "req_id": id, "delta": delta}
+}
+
+func doneFrame(id string) map[string]any {
+	return map[string]any{"type": "done", "req_id": id, "finish_reason": "stop"}
+}
+
+// pausedWriter is a caller whose first read of the answer waits for resume.
+type pausedWriter struct {
+	*httptest.ResponseRecorder
+	once            sync.Once
+	started, resume chan struct{}
+}
+
+func newPausedWriter() *pausedWriter {
+	return &pausedWriter{ResponseRecorder: httptest.NewRecorder(), started: make(chan struct{}), resume: make(chan struct{})}
+}
+
+func (p *pausedWriter) Write(b []byte) (int, error) {
+	p.once.Do(func() { close(p.started); <-p.resume })
+	return p.ResponseRecorder.Write(b)
+}
+
+// tabCall is a chat call to a tab under way.
+type tabCall struct {
+	t     *testing.T
+	leave context.CancelFunc
+	ended chan struct{}
+}
+
+func callTab(e *gwEnv, tab *relayTab, key string, w http.ResponseWriter, body string) *tabCall {
+	ctx, cancel := context.WithCancel(e.t.Context())
+	e.t.Cleanup(cancel)
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/browser-nodes/"+tab.id+"/v1/chat/completions", strings.NewReader(body))
+	r.Host = "communitytokens.org"
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Authorization", "Bearer "+key)
+	c := &tabCall{t: e.t, leave: cancel, ended: make(chan struct{})}
+	go func() {
+		defer close(c.ended)
+		e.gw.ServeHTTP(w, r)
+	}()
+	return c
+}
+
+func waitClosed(t *testing.T, what string, ch <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+	}
+}
+
+func tabBody(stream bool) string {
+	return `{"stream":` + strconv.FormatBool(stream) + `,"messages":[{"role":"user","content":"hi"}]}`
+}
+
+func tabRows(t *testing.T, e *gwEnv, tab *relayTab, want int) []store.Usage {
+	t.Helper()
+	rows, err := e.st.ListUsage(t.Context(), tab.id)
+	if err != nil || len(rows) != want {
+		t.Fatalf("the ledger holds %d rows for the tab, err %v, want %d", len(rows), err, want)
+	}
+	return rows
+}
+
+// relayEnv is a gateway with a box owner's shared tab, its heartbeat off and its call limits on
+// the fake clock.
+func relayEnv(t *testing.T) (*gwEnv, *relayTab, string) {
+	t.Helper()
+	fc := newFakeClock()
+	e := newGatewayEnv(t, fc, quietHub, func(g *Gateway) { g.hub.AfterFunc = fc.AfterFunc })
+	key := e.enroll("sev", testCard("sev-mac"), "").ownerKey
+	return e, shareTab(t, e, key, true), key
+}
+
+// TestBrowserNodeSlowCallerGetsWholeAnswer: a caller who reads slower than the tab writes gets
+// every word of the answer and its end.
+func TestBrowserNodeSlowCallerGetsWholeAnswer(t *testing.T) {
+	e, tab, key := relayEnv(t)
+	w := newPausedWriter()
+	call := callTab(e, tab, key, w, tabBody(true))
+	id := tab.next("req").ReqID
+	tab.send(chunkFrame(id, "word-0 "))
+	waitClosed(t, "the first write", w.started)
+	const words = 300
+	for i := 1; i < words; i++ {
+		tab.send(chunkFrame(id, "word-"+strconv.Itoa(i)+" "))
+	}
+	tab.send(doneFrame(id))
+	tab.taken()
+	close(w.resume)
+	waitClosed(t, "the end of the call", call.ended)
+	got := 0
+	for i := range words {
+		if strings.Contains(w.Body.String(), `"word-`+strconv.Itoa(i)+` "`) {
+			got++
+		}
+	}
+	if got != words || !strings.HasSuffix(w.Body.String(), "data: [DONE]\n\n") {
+		t.Errorf("the caller got %d of %d words, ended %v", got, words, strings.HasSuffix(w.Body.String(), "data: [DONE]\n\n"))
+	}
+	if row := tabRows(t, e, tab, 1)[0]; row.Status != http.StatusOK {
+		t.Errorf("ledger status %d, want 200", row.Status)
+	}
+}
+
+// TestBrowserNodeAnswerPastTheBufferFails: an answer that outgrows what the gateway holds for a
+// slow caller ends the call with an error, and the ledger says so.
+func TestBrowserNodeAnswerPastTheBufferFails(t *testing.T) {
+	e, tab, key := relayEnv(t)
+	w := newPausedWriter()
+	call := callTab(e, tab, key, w, tabBody(true))
+	id := tab.next("req").ReqID
+	tab.send(chunkFrame(id, "first"))
+	waitClosed(t, "the first write", w.started)
+	piece := strings.Repeat("x", 1_000_000)
+	for range maxBuffered/len(piece) + 1 {
+		tab.send(chunkFrame(id, piece))
+	}
+	tab.taken()
+	close(w.resume)
+	waitClosed(t, "the end of the call", call.ended)
+	if want := `data: {"error":{"message":"consumer too slow"}}` + "\n\n"; !strings.HasSuffix(w.Body.String(), want) || strings.Contains(w.Body.String(), "[DONE]") {
+		t.Errorf("a stream of %d bytes ended %q, want %q", w.Body.Len(), w.Body.String()[max(0, w.Body.Len()-80):], want)
+	}
+	if row := tabRows(t, e, tab, 1)[0]; row.Status != http.StatusBadGateway {
+		t.Errorf("ledger status %d, want 502", row.Status)
+	}
+}
+
+// TestBrowserNodeFailedCallsSayWhy: a tab's call that fails ends as a box's does. Before the
+// answer begins the caller gets the error's status; after, the stream's last event is the error.
+// The ledger has one row with the status, and no count.
+func TestBrowserNodeFailedCallsSayWhy(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		end    func(e *gwEnv, tab *relayTab, call *tabCall, id string)
+		status int
+		msg    string // "" when the caller has left
+	}{
+		{"the tab reports an error", func(_ *gwEnv, tab *relayTab, _ *tabCall, id string) {
+			tab.send(map[string]any{"type": "error", "req_id": id, "message": "out of memory"})
+		}, http.StatusBadGateway, "out of memory"},
+		{"the tab closes", func(_ *gwEnv, tab *relayTab, _ *tabCall, _ string) { _ = tab.ws.CloseNow() },
+			http.StatusServiceUnavailable, "browser tab disconnected"},
+		{"the time runs out", func(e *gwEnv, _ *relayTab, _ *tabCall, _ string) { e.clock.Advance(browserCallTimeout) },
+			http.StatusGatewayTimeout, "browser node timed out"},
+		{"the caller leaves", func(_ *gwEnv, _ *relayTab, call *tabCall, _ string) { call.leave() }, 499, ""},
+	} {
+		for _, stream := range []bool{false, true} {
+			for _, begun := range []bool{false, true} {
+				t.Run(tc.name+"/stream="+strconv.FormatBool(stream)+"/begun="+strconv.FormatBool(begun), func(t *testing.T) {
+					e, tab, key := relayEnv(t)
+					w := newPausedWriter()
+					close(w.resume)
+					call := callTab(e, tab, key, w, tabBody(stream))
+					id := tab.next("req").ReqID
+					if begun {
+						tab.send(chunkFrame(id, "Hello"))
+						tab.taken()
+						if stream {
+							waitClosed(t, "the first write", w.started)
+						}
+					}
+					tc.end(e, tab, call, id)
+					waitClosed(t, "the end of the call", call.ended)
+
+					body := w.Body.String()
+					switch {
+					case tc.msg == "":
+						if strings.Contains(body, `"error"`) {
+							t.Errorf("wrote %q for a caller who left", body)
+						}
+					case stream && begun:
+						if want := `data: {"error":{"message":"` + tc.msg + `"}}` + "\n\n"; w.Code != http.StatusOK || !strings.HasSuffix(body, want) {
+							t.Errorf("got %d %q, want a 200 that ends %q", w.Code, body, want)
+						}
+					default:
+						if w.Code != tc.status || errMessage(t, body) != tc.msg {
+							t.Errorf("got %d %q, want %d %q", w.Code, body, tc.status, tc.msg)
+						}
+					}
+					row := tabRows(t, e, tab, 1)[0]
+					if row.Status != tc.status || row.PromptTokens != nil || row.CompletionTokens != nil {
+						t.Errorf("ledger row %+v, want status %d and no counts", row, tc.status)
+					}
+					if stream && (row.TTFTMS != nil) != begun {
+						t.Errorf("ledger ttft_ms %v, want one only when the answer had begun", row.TTFTMS)
+					}
+				})
+			}
+		}
+	}
+}

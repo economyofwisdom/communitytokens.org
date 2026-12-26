@@ -1424,10 +1424,7 @@ func (g *Gateway) serveUnifiedBrowserChat(sctx context.Context, w http.ResponseW
 			_ = node.ws.Close(websocket.StatusPolicyViolation, "vouch or key revoked")
 			continue
 		}
-		node.callMu.Lock()
-		busy := node.busy
-		node.callMu.Unlock()
-		if busy {
+		if node.isBusy() {
 			continue
 		}
 		chosen = node

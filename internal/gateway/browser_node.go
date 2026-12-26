@@ -38,6 +38,7 @@ const (
 	browserMaxChatBody       = 256 << 10
 	browserMaxTextField      = 64
 	browserMaxEngineText     = 64
+	browserFrameCost         = 128 // what a waiting frame counts toward maxBuffered beside its text
 )
 
 type browserNodeTicket struct {
@@ -114,10 +115,8 @@ type browserNode struct {
 	writeMu sync.Mutex
 	cancel  context.CancelFunc
 
-	callMu      sync.Mutex
-	busy        bool
-	activeReqID string
-	activeCh    chan browserNodeEvent
+	callMu sync.Mutex
+	call   *browserCall // the call that holds the tab's one slot, nil when it is free
 
 	callsServed  atomic.Int64
 	tokensServed atomic.Int64
@@ -129,62 +128,131 @@ func (n *browserNode) sendJSON(ctx context.Context, v any) error {
 	return wsjson.Write(ctx, n.ws, v)
 }
 
-func (n *browserNode) tryAcquire(reqID string) (chan browserNodeEvent, bool) {
-	n.callMu.Lock()
-	defer n.callMu.Unlock()
-	if n.busy {
-		return nil, false
-	}
-	ch := make(chan browserNodeEvent, 64)
-	n.busy = true
-	n.activeReqID = reqID
-	n.activeCh = ch
-	return ch, true
+// tabError is why a tab's call failed: the status for the caller and the ledger, and the message.
+type tabError struct {
+	status int
+	msg    string
 }
 
-func (n *browserNode) release(reqID string) {
+func (e *tabError) Error() string { return e.msg }
+
+var (
+	errTabTimeout     = &tabError{http.StatusGatewayTimeout, "browser node timed out"}
+	errTabUnreachable = &tabError{http.StatusServiceUnavailable, "could not reach browser node"}
+)
+
+// browserCall is the call that holds a tab's slot, with the frames that wait for a caller who
+// reads slowly, up to maxBuffered. The tab's callMu guards the fields after notify.
+type browserCall struct {
+	reqID  string
+	notify chan struct{}
+
+	events   []browserNodeEvent
+	buffered int
+	err      error // why the call failed, given to the caller after events
+	tabDone  bool  // the tab has sent its done or error frame
+}
+
+func (c *browserCall) poke() {
+	select {
+	case c.notify <- struct{}{}:
+	default:
+	}
+}
+
+func (n *browserNode) tryAcquire(reqID string) (*browserCall, bool) {
 	n.callMu.Lock()
 	defer n.callMu.Unlock()
-	if n.activeReqID == reqID {
-		n.busy = false
-		n.activeReqID = ""
-		n.activeCh = nil
+	if n.call != nil {
+		return nil, false
+	}
+	n.call = &browserCall{reqID: reqID, notify: make(chan struct{}, 1)}
+	return n.call, true
+}
+
+func (n *browserNode) release(c *browserCall) {
+	n.callMu.Lock()
+	defer n.callMu.Unlock()
+	if n.call == c {
+		n.call = nil
 	}
 }
 
 func (n *browserNode) isBusy() bool {
 	n.callMu.Lock()
 	defer n.callMu.Unlock()
-	return n.busy
+	return n.call != nil
 }
 
+// deliver takes a frame from the tab for the call that holds its slot. A call whose waiting frames
+// outgrow maxBuffered fails, as a box's stream does.
 func (n *browserNode) deliver(ev browserNodeEvent) {
 	n.callMu.Lock()
-	ch := n.activeCh
-	match := n.busy && ev.ReqID != "" && ev.ReqID == n.activeReqID
-	n.callMu.Unlock()
-	if !match || ch == nil {
+	defer n.callMu.Unlock()
+	c := n.call
+	if c == nil || ev.ReqID != c.reqID || c.tabDone {
 		return
 	}
-	select {
-	case ch <- ev:
+	c.tabDone = ev.Type != "chunk"
+	cost := browserFrameCost + len(ev.Delta) + len(ev.Content)
+	switch {
+	case c.err != nil, ev.Type == "chunk" && ev.Delta == "":
+		return
+	case ev.Type == "error":
+		c.err = &tabError{http.StatusBadGateway, cleanBrowserText(ev.Message, 160, "browser node error")}
+	case c.buffered+cost > maxBuffered:
+		c.err, c.events = errTooSlow, nil
 	default:
+		c.events = append(c.events, ev)
+		c.buffered += cost
+	}
+	c.poke()
+}
+
+// next is the call's next chunk or done frame. After the last one it returns why the call failed,
+// or ctx's error if ctx ends first.
+func (n *browserNode) next(ctx context.Context, c *browserCall) (browserNodeEvent, error) {
+	for {
+		n.callMu.Lock()
+		if len(c.events) > 0 {
+			ev := c.events[0]
+			c.events[0] = browserNodeEvent{}
+			c.events = c.events[1:]
+			c.buffered -= browserFrameCost + len(ev.Delta) + len(ev.Content)
+			n.callMu.Unlock()
+			return ev, nil
+		}
+		err := c.err
+		n.callMu.Unlock()
+		if err != nil {
+			return browserNodeEvent{}, err
+		}
+		select {
+		case <-c.notify:
+		case <-ctx.Done():
+			return browserNodeEvent{}, ctx.Err()
+		}
 	}
 }
 
+// fail ends c with err, unless the tab has finished it or it has failed already.
+func (n *browserNode) fail(c *browserCall, err error) {
+	n.callMu.Lock()
+	defer n.callMu.Unlock()
+	if !c.tabDone && c.err == nil {
+		c.err = err
+		c.poke()
+	}
+}
+
+// failActive ends the call on a tab that is going away, if there is one, and frees the slot.
 func (n *browserNode) failActive(msg string) {
 	n.callMu.Lock()
-	ch := n.activeCh
-	reqID := n.activeReqID
-	n.busy = false
-	n.activeReqID = ""
-	n.activeCh = nil
+	c := n.call
+	n.call = nil
 	n.callMu.Unlock()
-	if ch != nil {
-		select {
-		case ch <- browserNodeEvent{Type: "error", ReqID: reqID, Message: msg}:
-		default:
-		}
+	if c != nil {
+		n.fail(c, &tabError{http.StatusServiceUnavailable, msg})
 	}
 }
 
@@ -592,14 +660,18 @@ func (g *Gateway) countOnlineBrowserTabs() int {
 	return len(g.browserNodes.nodes)
 }
 
-func (g *Gateway) recordBrowserUsage(ctx context.Context, node *browserNode, keyID, model string, started, firstTokenAt time.Time, prompt, completion *int) {
+// recordBrowserUsage writes the ledger row of a call that reached a tab, with the status it ended
+// with. A served one also counts in the tab's totals.
+func (g *Gateway) recordBrowserUsage(ctx context.Context, node *browserNode, keyID, model string, started, firstTokenAt time.Time, status int, prompt, completion *int) {
 	var ttft *int
 	if !firstTokenAt.IsZero() {
 		ms := max(int(firstTokenAt.Sub(started).Milliseconds()), 0)
 		ttft = &ms
 	}
 	durMS := max(int(g.now().Sub(started).Milliseconds()), 0)
-	node.callsServed.Add(1)
+	if status == http.StatusOK {
+		node.callsServed.Add(1)
+	}
 	for _, n := range []*int{prompt, completion} {
 		if n != nil {
 			node.tokensServed.Add(int64(*n))
@@ -615,7 +687,7 @@ func (g *Gateway) recordBrowserUsage(ctx context.Context, node *browserNode, key
 		CompletionTokens: completion,
 		TTFTMS:           ttft,
 		DurationMS:       durMS,
-		Status:           http.StatusOK,
+		Status:           status,
 	}); err != nil {
 		log.Printf("browser node %s: usage: %v", node.id, err) //nolint:gosec // G706: node.id is generated server-side as tab-<hex>
 	}
@@ -756,16 +828,53 @@ func (g *Gateway) serveBrowserNodeChat(w http.ResponseWriter, r *http.Request, n
 	}
 
 	reqID := "breq_" + randomHex(8)
-	ch, acquired := node.tryAcquire(reqID)
+	call, acquired := node.tryAcquire(reqID)
 	if !acquired {
 		writeError(w, http.StatusTooManyRequests, "browser node is busy (1 slot)")
 		return
 	}
-	defer node.release(reqID)
+	defer node.release(call)
 
-	callCtx, callCancel := context.WithTimeout(r.Context(), browserCallTimeout)
+	ctx := r.Context()
+	started := g.now()
+	stopTimer := g.hub.AfterFunc(browserCallTimeout, func() { node.fail(call, errTabTimeout) })
+	defer stopTimer()
+
+	var firstTokenAt time.Time
+	record := func(status int, prompt, completion *int) {
+		g.recordBrowserUsage(sctx, node, callerKey.ID, model, started, firstTokenAt, status, prompt, completion)
+	}
+	flusher, _ := w.(http.Flusher)
+	flush := func() {
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
+	begun := false // the stream's first event has gone out
+	// fail ends the call as the hub's relay ends a box's (Proxy.relayStream): a caller still there gets
+	// the error, as the reply's status or as the last event of a stream that has begun, and the ledger
+	// gets the status.
+	fail := func(err error) {
+		if ctx.Err() != nil {
+			record(statusOf(ctx.Err()), nil, nil)
+			return
+		}
+		status := statusOf(err)
+		var te *tabError
+		if errors.As(err, &te) {
+			status = te.status
+		}
+		if begun {
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", errorJSON(err.Error()))
+			flush()
+		} else {
+			writeError(w, status, err.Error())
+		}
+		record(status, nil, nil)
+	}
+
+	callCtx, callCancel := context.WithTimeout(ctx, browserCallTimeout)
 	defer callCancel()
-
 	if err := node.sendJSON(callCtx, map[string]any{
 		"type":        "req",
 		"req_id":      reqID,
@@ -775,166 +884,106 @@ func (g *Gateway) serveBrowserNodeChat(w http.ResponseWriter, r *http.Request, n
 		"temperature": req.Temperature,
 		"stream":      req.Stream,
 	}); err != nil {
-		writeError(w, http.StatusBadGateway, "could not reach browser node")
+		fail(errTabUnreachable)
 		return
 	}
 
-	started := g.now()
 	created := started.Unix()
 	completionID := "chatcmpl-" + randomHex(8)
-	var firstTokenAt time.Time
-
-	if req.Stream {
+	setHeaders := func() {
 		w.Header().Set("X-CT-Box", node.id)
 		w.Header().Set("X-CT-Model", model)
 		w.Header().Set("X-CT-Node-Kind", nodeKindWasmTab)
-		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-cache")
-		w.Header().Set("X-Accel-Buffering", "no")
-		flusher, _ := w.(http.Flusher)
-		wroteAny := false
-		for {
-			select {
-			case <-callCtx.Done():
-				return
-			case ev := <-ch:
-				switch ev.Type {
-				case "chunk":
-					if ev.Delta == "" {
-						continue
-					}
-					if firstTokenAt.IsZero() {
-						firstTokenAt = g.now()
-					}
-					wroteAny = true
-					chunk, _ := json.Marshal(map[string]any{
-						"id":              completionID,
-						"object":          "chat.completion.chunk",
-						"created":         created,
-						"model":           model,
-						"communitytokens": unifiedAttribution{Node: node.id, Model: model, NodeKind: nodeKindWasmTab},
-						"ct_node_kind":    nodeKindWasmTab,
-						"ct_vouched_by":   vouchers,
-						"choices": []map[string]any{{
-							"index": 0,
-							"delta": map[string]any{"content": ev.Delta},
-						}},
-					})
-					_, _ = fmt.Fprintf(w, "data: %s\n\n", chunk)
-					if flusher != nil {
-						flusher.Flush()
-					}
-				case "done":
-					if !wroteAny && ev.Content != "" {
-						if firstTokenAt.IsZero() {
-							firstTokenAt = g.now()
-						}
-						chunk, _ := json.Marshal(map[string]any{
-							"id":              completionID,
-							"object":          "chat.completion.chunk",
-							"created":         created,
-							"model":           model,
-							"communitytokens": unifiedAttribution{Node: node.id, Model: model, NodeKind: nodeKindWasmTab},
-							"ct_node_kind":    nodeKindWasmTab,
-							"ct_vouched_by":   vouchers,
-							"choices": []map[string]any{{
-								"index": 0,
-								"delta": map[string]any{"content": ev.Content},
-							}},
-						})
-						_, _ = fmt.Fprintf(w, "data: %s\n\n", chunk)
-					}
-					finish := ev.FinishReason
-					if finish == "" {
-						finish = "stop"
-					}
-					prompt, completion := ev.tokens()
-					finalChunk, _ := json.Marshal(withBrowserUsage(map[string]any{
-						"id":              completionID,
-						"object":          "chat.completion.chunk",
-						"created":         created,
-						"model":           model,
-						"communitytokens": unifiedAttribution{Node: node.id, Model: model, NodeKind: nodeKindWasmTab},
-						"ct_node_kind":    nodeKindWasmTab,
-						"ct_vouched_by":   vouchers,
-						"choices": []map[string]any{{
-							"index":         0,
-							"delta":         map[string]any{},
-							"finish_reason": finish,
-						}},
-					}, prompt, completion))
-					_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", finalChunk)
-					if flusher != nil {
-						flusher.Flush()
-					}
-					g.recordBrowserUsage(sctx, node, callerKey.ID, model, started, firstTokenAt, prompt, completion)
-					return
-				case "error":
-					if !wroteAny {
-						errJSON, _ := json.Marshal(map[string]any{"error": map[string]any{"message": cleanBrowserText(ev.Message, 160, "browser node error")}})
-						_, _ = fmt.Fprintf(w, "data: %s\n\n", errJSON)
-						if flusher != nil {
-							flusher.Flush()
-						}
-					}
-					return
-				}
+	}
+	reply := func(object string, choice map[string]any) map[string]any {
+		choice["index"] = 0
+		return map[string]any{
+			"id":              completionID,
+			"object":          object,
+			"created":         created,
+			"model":           model,
+			"communitytokens": unifiedAttribution{Node: node.id, Model: model, NodeKind: nodeKindWasmTab},
+			"ct_node_kind":    nodeKindWasmTab,
+			"ct_vouched_by":   vouchers,
+			"choices":         []map[string]any{choice},
+		}
+	}
+	finishOf := func(ev browserNodeEvent) string {
+		if ev.FinishReason == "" {
+			return "stop"
+		}
+		return ev.FinishReason
+	}
+
+	if req.Stream {
+		event := func(v map[string]any) {
+			if !begun {
+				begun = true
+				setHeaders()
+				w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+				w.Header().Set("Cache-Control", "no-cache")
+				w.Header().Set("X-Accel-Buffering", "no")
 			}
+			b, _ := json.Marshal(v)
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", b)
+		}
+		words := func(text string) {
+			if firstTokenAt.IsZero() {
+				firstTokenAt = g.now()
+			}
+			event(reply("chat.completion.chunk", map[string]any{"delta": map[string]any{"content": text}}))
+		}
+		for {
+			ev, err := node.next(ctx, call)
+			if err != nil {
+				fail(err)
+				return
+			}
+			if ev.Type == "chunk" {
+				words(ev.Delta)
+				flush()
+				continue
+			}
+			if !begun && ev.Content != "" {
+				words(ev.Content)
+			}
+			prompt, completion := ev.tokens()
+			event(withBrowserUsage(reply("chat.completion.chunk", map[string]any{
+				"delta":         map[string]any{},
+				"finish_reason": finishOf(ev),
+			}), prompt, completion))
+			_, _ = io.WriteString(w, "data: [DONE]\n\n")
+			flush()
+			record(http.StatusOK, prompt, completion)
+			return
 		}
 	}
 
 	var buf strings.Builder
 	for {
-		select {
-		case <-callCtx.Done():
-			writeError(w, http.StatusGatewayTimeout, "browser node timed out")
+		ev, err := node.next(ctx, call)
+		if err != nil {
+			fail(err)
 			return
-		case ev := <-ch:
-			switch ev.Type {
-			case "chunk":
-				if ev.Delta != "" && firstTokenAt.IsZero() {
-					firstTokenAt = g.now()
-				}
-				buf.WriteString(ev.Delta)
-			case "done":
-				if firstTokenAt.IsZero() {
-					firstTokenAt = g.now()
-				}
-				content := buf.String()
-				if content == "" {
-					content = ev.Content
-				}
-				finish := ev.FinishReason
-				if finish == "" {
-					finish = "stop"
-				}
-				prompt, completion := ev.tokens()
-				g.recordBrowserUsage(sctx, node, callerKey.ID, model, started, firstTokenAt, prompt, completion)
-				w.Header().Set("X-CT-Box", node.id)
-				w.Header().Set("X-CT-Model", model)
-				w.Header().Set("X-CT-Node-Kind", nodeKindWasmTab)
-				writeJSON(w, http.StatusOK, withBrowserUsage(map[string]any{
-					"id":              completionID,
-					"object":          "chat.completion",
-					"created":         created,
-					"model":           model,
-					"communitytokens": unifiedAttribution{Node: node.id, Model: model, NodeKind: nodeKindWasmTab},
-					"ct_node_kind":    nodeKindWasmTab,
-					"ct_vouched_by":   vouchers,
-					"choices": []map[string]any{{
-						"index": 0,
-						"message": map[string]any{
-							"role":    "assistant",
-							"content": content,
-						},
-						"finish_reason": finish,
-					}},
-				}, prompt, completion))
-				return
-			case "error":
-				writeError(w, http.StatusBadGateway, cleanBrowserText(ev.Message, 160, "browser node error"))
-				return
-			}
 		}
+		if firstTokenAt.IsZero() {
+			firstTokenAt = g.now()
+		}
+		if ev.Type == "chunk" {
+			buf.WriteString(ev.Delta)
+			continue
+		}
+		content := buf.String()
+		if content == "" {
+			content = ev.Content
+		}
+		prompt, completion := ev.tokens()
+		record(http.StatusOK, prompt, completion)
+		setHeaders()
+		writeJSON(w, http.StatusOK, withBrowserUsage(reply("chat.completion", map[string]any{
+			"message":       map[string]any{"role": "assistant", "content": content},
+			"finish_reason": finishOf(ev),
+		}), prompt, completion))
+		return
 	}
 }

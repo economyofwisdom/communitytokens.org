@@ -1,9 +1,12 @@
 package gateway
 
 import (
+	"io"
 	"net/http"
+	"net/http/httptrace"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/past5/communitytokens.org/internal/store"
 )
@@ -69,5 +72,62 @@ func TestShowcaseStaysWithItsPublisherAfterRelease(t *testing.T) {
 	post(first.ownerKey, "icons", "<h1>first 2</h1>").want(t, http.StatusOK)
 	if m, html := page("icons"); !strings.Contains(html, "first 2") || m.Publisher != k.Label || m.OwnerBox != "" {
 		t.Errorf("the former owner's update reads %+v %q", m, html)
+	}
+}
+
+// TestShowcaseChecksTheKeyOnceThePageArrived: a page that is still arriving when the box's name is
+// released, and taken by someone else, is not saved as a page of that name.
+func TestShowcaseChecksTheKeyOnceThePageArrived(t *testing.T) {
+	fc := newFakeClock()
+	e := newGatewayEnv(t, fc)
+	first := e.enroll("sev", testCard("sev-mac"), "Sev MacBook")
+
+	body, send := io.Pipe()
+	req, err := http.NewRequestWithContext(t.Context(), "POST", e.srv.URL+"/api/showcase", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+first.ownerKey)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Expect", "100-continue") // the server asks for the body once it has checked the key
+	asked := make(chan struct{})
+	req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{Got100Continue: func() { close(asked) }}))
+	tr := &http.Transport{ExpectContinueTimeout: time.Minute}
+	defer tr.CloseIdleConnections()
+	type answer struct {
+		status int
+		err    error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		resp, err := tr.RoundTrip(req)
+		if err != nil {
+			done <- answer{err: err}
+			return
+		}
+		_ = resp.Body.Close()
+		done <- answer{status: resp.StatusCode}
+	}()
+	select {
+	case <-asked:
+	case a := <-done:
+		t.Fatalf("the post ended before its body: %+v", a)
+	}
+
+	e.mustAdmin("release-name", "sev")
+	next := e.enroll("sev", testCard("someone-else"), "")
+	e.do("POST", "/api/showcase", map[string]any{"slug": "icons", "title": "Icons", "html": "<h1>next</h1>"},
+		"Authorization", "Bearer "+next.ownerKey).want(t, http.StatusOK)
+	fc.Advance(showcaseMinGap)
+
+	if _, err := io.WriteString(send, `{"slug":"icons","title":"Icons","html":"<h1>first</h1>"}`); err != nil {
+		t.Fatal(err)
+	}
+	_ = send.Close()
+	if a := <-done; a.err != nil || a.status != http.StatusForbidden {
+		t.Errorf("the page that arrived after the release: %+v, want %d", a, http.StatusForbidden)
+	}
+	if html := string(e.do("GET", "/api/showcase/icons/preview", nil).want(t, http.StatusOK).body); html != "<h1>next</h1>" {
+		t.Errorf("the next holder's page reads %q", html)
 	}
 }

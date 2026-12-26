@@ -191,7 +191,7 @@ Every route the gateway serves. Hosts: **apex** is `communitytokens.org`; **box*
 | GET | `/api/banter` | apex | none | `getBanter`, `internal/gateway/banter.go:77` | The mascot's latest line, held in memory for 5 minutes. |
 | POST | `/api/banter` | apex | owner key as `Authorization: Bearer` | `postBanter`, `internal/gateway/banter.go:92` | Sets the line: a speaker (`bunny`, `bear`, `critter` or `wizard`) and at most 140 characters. |
 | GET | `/api/showcase` | apex | none | `listShowcase`, `internal/gateway/showcase.go:140` | The published portfolios, without their HTML. |
-| POST | `/api/showcase` | apex | owner key or a vouched consumer key | `postShowcase`, `internal/gateway/showcase.go:156` | Publishes or updates a portfolio. |
+| POST | `/api/showcase` | apex | owner key or a vouched consumer key | `postShowcase`, `internal/gateway/showcase.go:156` | Publishes or updates a portfolio. The key is checked before the page is read and again once it has arrived. |
 | GET | `/api/showcase/{id}/preview` and `/download` | apex | none | `previewShowcase`, `downloadShowcase`, `internal/gateway/showcase.go:297`, `internal/gateway/showcase.go:314` | The portfolio's HTML, with its own Content-Security-Policy, inline or as a download. Pictures, video and sound load only from `data:` URLs inside it (ADR 0064). |
 | POST | `/api/rooms` | apex | consumer or owner key | `createRoom`, `internal/gateway/rooms.go:277` | Opens a Co-Create room and returns its code (ADR 0032). |
 | GET | `/api/rooms/{code}` | apex | the room code | `getRoom`, `internal/gateway/rooms.go:348` | The room's members and messages. |

@@ -98,13 +98,17 @@ document.addEventListener("DOMContentLoaded", () => {
   let hasWebGPU = false;
   let detectedGPU = "Browser CPU";
   let builtInAvailable = false;
-  // { kind, modelName, engineLabel, unload?, generate(messages, maxTokens, temp, onToken) }. generate
-  // returns { content, promptTokens?, completionTokens? }: a count its engine reported or counted
-  // itself, undefined without one, never an estimate (ADR 0014).
+  // { kind, modelName, engineLabel, unload?, generate(messages, maxTokens, temp, onToken, signal) }.
+  // generate returns { content, promptTokens?, completionTokens? }: a count its engine reported or
+  // counted itself, undefined without one, never an estimate (ADR 0014). When signal aborts it ends
+  // early, with what it has or an error.
   let activeEngine = null;
   let shareWS = null;
   let wakeLock = null;
-  let busy = false;
+  // The answer the engine is writing, null while it is idle: { ws, reqId, stop, ended }. A served call
+  // has its socket and request id, and a local test has neither. stop is its AbortController, and
+  // ended settles when the engine is done.
+  let running = null;
 
   function el(tag, cls, text) {
     const e = document.createElement(tag);
@@ -252,8 +256,9 @@ document.addEventListener("DOMContentLoaded", () => {
           try { worker.terminate(); } catch (e) {}
         }
       },
-      async generate(messages, maxTokens, temp, onToken) {
+      async generate(messages, maxTokens, temp, onToken, signal) {
         const msgs = normalizeMessages(messages);
+        signal.addEventListener("abort", () => mlc.interruptGenerate());
         const chunks = await mlc.chat.completions.create({
           messages: msgs,
           max_tokens: Math.max(1, Math.min(maxTokens || 256, 1024)),
@@ -265,6 +270,7 @@ document.addEventListener("DOMContentLoaded", () => {
         let promptTokens;
         let completionTokens;
         for await (const chunk of chunks) {
+          if (signal.aborted) mlc.interruptGenerate(); // WebLLM forgets an interrupt from before its first token
           const delta = chunk && chunk.choices && chunk.choices[0] && chunk.choices[0].delta
             ? (chunk.choices[0].delta.content || "")
             : "";
@@ -512,14 +518,14 @@ document.addEventListener("DOMContentLoaded", () => {
       kind: "wasm-llama2",
       modelName,
       engineLabel: useWasmDot ? "WebAssembly dot_f32 (CPU)" : "Browser CPU",
-      async generate(messages, maxTokens, temp, onToken) {
+      async generate(messages, maxTokens, temp, onToken, signal) {
         const prompt = promptFromMessages(messages);
         const promptTokens = encode(prompt);
         const steps = Math.min(seqLen - 1, promptTokens.length + Math.max(1, Math.min(maxTokens || 96, 160)));
         let token = promptTokens[0];
         let outText = "";
         let generated = 0;
-        for (let pos = 0; pos < steps; pos++) {
+        for (let pos = 0; pos < steps && !signal.aborted; pos++) {
           forward(token, pos);
           const next = pos < promptTokens.length - 1 ? promptTokens[pos + 1] : sample(temp === undefined ? 0.7 : temp);
           if (pos >= promptTokens.length - 1) {
@@ -588,18 +594,18 @@ document.addEventListener("DOMContentLoaded", () => {
           kind: "browser-ai",
           modelName: "browser-ondevice-ai",
           engineLabel: "Browser Built-in On-Device AI",
-          async generate(messages, _maxTokens, _temp, onToken) {
+          async generate(messages, _maxTokens, _temp, onToken, signal) {
             const prompt = promptFromMessages(messages);
             let full = "";
             if (typeof session.promptStreaming === "function") {
-              const stream = session.promptStreaming(prompt);
+              const stream = session.promptStreaming(prompt, { signal });
               for await (const chunk of stream) {
                 const delta = chunk.startsWith(full) ? chunk.slice(full.length) : chunk;
                 full = chunk.startsWith(full) ? chunk : full + chunk;
                 if (delta && onToken) onToken(delta);
               }
             } else {
-              full = await session.prompt(prompt);
+              full = await session.prompt(prompt, { signal });
               if (onToken) onToken(full);
             }
             return { content: full }; // the API reports no token counts for a call
@@ -644,24 +650,33 @@ document.addEventListener("DOMContentLoaded", () => {
     addLog(kind + ": " + res.completionTokens + " tokens in " + secs + " s" + tps);
   }
 
+  // run has the engine write one answer. ws and reqId are a served call's, and null for a local test.
+  async function run(ws, reqId, stop, messages, maxTokens, temp, onToken) {
+    const answer = activeEngine.generate(messages, maxTokens, temp, onToken, stop.signal);
+    running = { ws, reqId, stop, ended: answer.catch(() => {}) };
+    try {
+      return await answer;
+    } finally {
+      running = null;
+    }
+  }
+
   async function runLocalTest() {
-    if (!activeEngine || busy) return;
+    if (!activeEngine || running) return;
     const prompt = $("bn-test-prompt").value.trim();
     if (!prompt) return;
-    busy = true;
     $("bn-test-run").disabled = true;
     const outEl = $("bn-test-out");
     outEl.textContent = "";
     const started = performance.now();
     try {
-      const res = await activeEngine.generate([{ role: "user", content: prompt }], 256, 0.7, (delta) => {
+      const res = await run(null, null, new AbortController(), [{ role: "user", content: prompt }], 256, 0.7, (delta) => {
         outEl.textContent += delta;
       });
       logRun("Local test", res, started, true);
     } catch (e) {
       outEl.textContent = "Error: " + (e && e.message ? e.message : "generation failed");
     } finally {
-      busy = false;
       $("bn-test-run").disabled = false;
     }
   }
@@ -777,15 +792,20 @@ document.addEventListener("DOMContentLoaded", () => {
           pollPool();
           return;
         }
+        if (msg.type === "cancel") { // the caller left or the call ran out of time; done or error answers it
+          if (running && running.ws === ws && running.reqId === msg.req_id) running.stop.abort();
+          return;
+        }
         if (msg.type === "req" && msg.req_id) {
-          if (busy || !activeEngine) {
+          if (running || !activeEngine) {
             ws.send(JSON.stringify({ type: "error", req_id: msg.req_id, message: "browser tab busy" }));
             return;
           }
-          busy = true;
           const started = performance.now();
+          const stop = new AbortController();
+          const stopped = "Served call: stopped before its end";
           try {
-            const res = await activeEngine.generate(msg.messages, msg.max_tokens || 256, msg.temperature, (delta) => {
+            const res = await run(ws, msg.req_id, stop, msg.messages, msg.max_tokens || 256, msg.temperature, (delta) => {
               if (ws.readyState === WebSocket.OPEN && delta) {
                 ws.send(JSON.stringify({ type: "chunk", req_id: msg.req_id, delta }));
               }
@@ -800,7 +820,8 @@ document.addEventListener("DOMContentLoaded", () => {
                 completion_tokens: res.completionTokens,
               }));
             }
-            logRun("Served call", res, started, false);
+            if (stop.signal.aborted) addLog(stopped);
+            else logRun("Served call", res, started, false);
           } catch (err) {
             if (ws.readyState === WebSocket.OPEN) {
               ws.send(JSON.stringify({
@@ -809,15 +830,15 @@ document.addEventListener("DOMContentLoaded", () => {
                 message: err && err.message ? err.message : "generation failed",
               }));
             }
-            addLog("Call failed locally");
+            addLog(stop.signal.aborted ? stopped : "Call failed locally");
           } finally {
-            busy = false;
             pollPool();
           }
         }
       });
 
       ws.addEventListener("close", (ev) => {
+        if (running && running.ws === ws) running.stop.abort(); // its answer has nowhere to go
         if (shareWS === ws) {
           shareWS = null;
           releaseWakeLock();

@@ -1,7 +1,6 @@
 package browser
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
@@ -23,25 +22,42 @@ import (
 )
 
 // stubTabEngines stands in for the engines a tab runs, inside this test alone: Chrome's built-in
-// AI, which reports no token counts, and a GPU for WebLLM to find.
+// AI, which reports no token counts, and a GPU for WebLLM to find. While window.stubEndless is set
+// an answer goes on until the page stops it.
 const stubTabEngines = `
 Object.defineProperty(window, "LanguageModel", { configurable: true, value: {
 	availability: async () => "available",
-	create: async () => ({ async *promptStreaming() { yield "Built-in "; yield "answer."; } }),
+	create: async () => ({ async *promptStreaming(prompt, options) {
+		yield "Built-in ";
+		while (window.stubEndless) {
+			await new Promise((r) => setTimeout(r, 10));
+			if (options && options.signal && options.signal.aborted) throw options.signal.reason;
+			yield "word ";
+		}
+		yield "answer.";
+	} }),
 } });
 Object.defineProperty(navigator, "gpu", { configurable: true, value: {
 	requestAdapter: async () => ({ info: { vendor: "stub" } }),
 } });`
 
 // stubWebLLM answers in place of the WebLLM library and reports window.stubUsage, or no usage
-// while that is unset.
+// while that is unset. Its answer ends early on interruptGenerate and never ends once its engine is
+// unloaded, and a load fails while window.stubLoadFails is set.
 const stubWebLLM = `
 export const prebuiltAppConfig = { model_list: [] };
 export class WebWorkerMLCEngineHandler { onmessage() {} }
 export async function CreateMLCEngine(id, config) {
+	if (window.stubLoadFails) throw new Error("stub load failed");
 	config.initProgressCallback({ progress: 1, text: "loaded" });
-	return { async unload() {}, chat: { completions: { async create() {
+	let stopped = false, unloaded = false;
+	return { async unload() { unloaded = true; }, interruptGenerate() { stopped = true; }, chat: { completions: { async create() {
 		return (async function* () {
+			stopped = false;
+			while (window.stubEndless && !stopped) {
+				yield { choices: [{ delta: { content: "word " } }] };
+				await new Promise((r) => { if (!unloaded) setTimeout(r, 10); });
+			}
 			yield { choices: [{ delta: { content: "WebLLM answer." } }] };
 			if (window.stubUsage) yield { choices: [], usage: window.stubUsage };
 		})();
@@ -71,17 +87,21 @@ func tinyLlama() (weights, tokenizer []byte) {
 	return weights, tokenizer
 }
 
-// TestBrowserNodeSendsReportedCountsOnly loads each kind of engine into /browser-node, runs it
-// locally, shares the tab and calls it. The page's log, the reply's usage and the ledger row hold
-// the counts the engine reported, or the CPU engine counted, and none when it reported none.
-func TestBrowserNodeSendsReportedCountsOnly(t *testing.T) {
+// nodePage is /browser-node open in headless Chrome with stub engines, on a site with one box.
+type nodePage struct {
+	*tab
+	s        *site
+	ownerKey string
+}
+
+func openNodePage(t *testing.T, name string) *nodePage {
+	t.Helper()
 	if os.Getenv("CT_BROWSER") != "1" {
 		t.Skip("set CT_BROWSER=1 to run the browser test: it starts headless Chrome")
 	}
 	s := startSite(t)
 	ownerKey := enrollOverHTTPAt(t, s, box, "Vancouver")
-	p := newTab(t, viewport{name: "tab-counts", width: 1440, height: 900, scale: 1})
-	defer p.finish(s)
+	p := &nodePage{tab: newTab(t, viewport{name: name, width: 1440, height: 900, scale: 1}), s: s, ownerKey: ownerKey}
 
 	if err := chromedp.Listen(p.ctx, func(ev any) {
 		e, ok := ev.(*fetch.EventRequestPaused)
@@ -107,17 +127,27 @@ func TestBrowserNodeSendsReportedCountsOnly(t *testing.T) {
 		_, err := cdp.Call(ctx, tg, fetch.Enable, fetch.EnableParams{Patterns: []*fetch.RequestPattern{{URLPattern: "*/vendor/web-llm.js"}}})
 		return err
 	}))
-
-	contains := func(sel, want string) {
-		t.Helper()
-		p.wait(sel+" contains "+want, `document.querySelector(`+jsString(sel)+`).textContent.includes(`+jsString(want)+`)`, 10*time.Second)
-	}
 	p.do("open /browser-node", chromedp.Navigate(s.origin+"/browser-node"))
-	contains("#cap-builtin", "available")
-	contains("#cap-webgpu", "stub")
-	contains("#cap-wasm", "Verified")
-	weights, tokenizer := tinyLlama()
-	p.do("pick the local model files", chromedp.Evaluate[chromedp.Void](`(() => {
+	p.contains("#cap-builtin", "available")
+	p.contains("#cap-webgpu", "stub")
+	p.contains("#cap-wasm", "Verified")
+	return p
+}
+
+func (p *nodePage) contains(sel, want string) {
+	p.t.Helper()
+	p.wait(sel+" contains "+want, `document.querySelector(`+jsString(sel)+`).textContent.includes(`+jsString(want)+`)`, 10*time.Second)
+}
+
+func (p *nodePage) js(what, script string) {
+	p.t.Helper()
+	p.do(what, chromedp.Evaluate[chromedp.Void](script))
+}
+
+// pickFiles puts a llama2.c model and its tokenizer in the page's file fields.
+func (p *nodePage) pickFiles(weights, tokenizer []byte) {
+	p.t.Helper()
+	p.js("pick the local model files", `(() => {
 		const pick = (id, name, b64) => {
 			const files = new DataTransfer();
 			files.items.add(new File([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], name));
@@ -125,9 +155,55 @@ func TestBrowserNodeSendsReportedCountsOnly(t *testing.T) {
 		};
 		pick("bn-model-file", "tiny.bin", "`+base64.StdEncoding.EncodeToString(weights)+`");
 		pick("bn-tok-file", "tokenizer.bin", "`+base64.StdEncoding.EncodeToString(tokenizer)+`");
-	})()`))
+	})()`)
+}
 
-	const webLLM = "SmolLM2-360M-Instruct-q4f16_1-MLC"
+// startLoad presses Load model for model, and load waits for it to be ready.
+func (p *nodePage) startLoad(model string) {
+	p.t.Helper()
+	p.js("choose "+model, `document.getElementById("bn-load-status").textContent = "";
+		document.getElementById("bn-model").value = `+jsString(model)+`;`)
+	p.click("#bn-load")
+}
+
+func (p *nodePage) load(model string) {
+	p.t.Helper()
+	p.startLoad(model)
+	p.contains("#bn-load-status", "Ready: ")
+}
+
+// share presses Share this tab and returns the tab's id.
+func (p *nodePage) share() string {
+	p.t.Helper()
+	p.click("#bn-share-start")
+	p.contains("#bn-share-pill", "LIVE · tab-")
+	return strings.TrimPrefix(p.text("#bn-share-pill"), "LIVE · ")
+}
+
+// call sends the tab a chat call. The caller closes the reply's body.
+func (p *nodePage) call(ctx context.Context, tabID, body string) *http.Response {
+	p.t.Helper()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.s.origin+"/api/browser-nodes/"+tabID+"/v1/chat/completions", strings.NewReader(body))
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+p.ownerKey)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	return resp
+}
+
+// TestBrowserNodeSendsReportedCountsOnly loads each kind of engine into /browser-node, runs it
+// locally, shares the tab and calls it. The page's log, the reply's usage and the ledger row hold
+// the counts the engine reported, or the CPU engine counted, and none when it reported none.
+func TestBrowserNodeSendsReportedCountsOnly(t *testing.T) {
+	p := openNodePage(t, "tab-counts")
+	defer p.finish(p.s)
+	p.pickFiles(tinyLlama())
+
 	none := regexp.MustCompile(` · (Local test|Served call): done in [\d.]+ s, no token count from the engine$`)
 	tabID, seen := "", map[string]bool{}
 	for _, c := range []struct {
@@ -137,26 +213,20 @@ func TestBrowserNodeSendsReportedCountsOnly(t *testing.T) {
 		log                    *regexp.Regexp
 	}{
 		{"built-in AI", "browser-ai", "null", "", "none", "none", none},
-		{"WebLLM without a report", webLLM, "null", "", "none", "none", none},
-		{"WebLLM with a report", webLLM, "{ prompt_tokens: 9, completion_tokens: 3 }",
+		{"WebLLM without a report", webLLMModel, "null", "", "none", "none", none},
+		{"WebLLM with a report", webLLMModel, "{ prompt_tokens: 9, completion_tokens: 3 }",
 			`{"completion_tokens":3,"prompt_tokens":9,"total_tokens":12}`, "9", "3",
 			regexp.MustCompile(` · (Local test: 3 tokens in [\d.]+ s( \([\d.]+ tok/s\))?|Served call: 3 tokens in [\d.]+ s)$`)},
 		// The prompt "hi" is the start token, a space and two letters; the answer is six times "a".
 		{"CPU engine", "local-bin-wasm", "null", `{"completion_tokens":6,"prompt_tokens":4,"total_tokens":10}`, "4", "6",
 			regexp.MustCompile(` · (Local test: \d+ tokens in [\d.]+ s( \([\d.]+ tok/s\))?|Served call: 6 tokens in [\d.]+ s)$`)},
 	} {
-		p.do("load "+c.name, chromedp.Evaluate[chromedp.Void](`(() => {
-			window.stubUsage = `+c.stubUsage+`;
-			document.getElementById("bn-log").replaceChildren();
-			document.getElementById("bn-load-status").textContent = "";
-			document.getElementById("bn-model").value = `+jsString(c.model)+`;
-		})()`))
-		p.click("#bn-load")
-		contains("#bn-load-status", "Ready: ")
+		p.js("clear the log", `window.stubUsage = `+c.stubUsage+`; document.getElementById("bn-log").replaceChildren();`)
+		p.load(c.model)
 		checkLog := func(kind string) {
 			t.Helper()
-			contains("#bn-log", kind)
-			if got := eval[string](p, "the log", `document.querySelector("#bn-log li").textContent`); !strings.Contains(got, kind) || !c.log.MatchString(got) {
+			p.contains("#bn-log", kind)
+			if got := eval[string](p.tab, "the log", `document.querySelector("#bn-log li").textContent`); !strings.Contains(got, kind) || !c.log.MatchString(got) {
 				t.Errorf("%s: log line %q, want %s", c.name, got, c.log)
 			}
 		}
@@ -164,22 +234,10 @@ func TestBrowserNodeSendsReportedCountsOnly(t *testing.T) {
 		checkLog("Local test")
 
 		if tabID == "" {
-			p.typeInto("#bn-share-key", ownerKey)
-			p.click("#bn-share-start")
-			contains("#bn-share-pill", "LIVE · tab-")
-			tabID = strings.TrimPrefix(p.text("#bn-share-pill"), "LIVE · ")
+			p.typeInto("#bn-share-key", p.ownerKey)
+			tabID = p.share()
 		}
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, s.origin+"/api/browser-nodes/"+tabID+"/v1/chat/completions",
-			bytes.NewReader([]byte(`{"messages":[{"role":"user","content":"hi"}],"max_tokens":5,"temperature":0}`)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.Header.Set("Authorization", "Bearer "+ownerKey)
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
+		resp := p.call(t.Context(), tabID, `{"messages":[{"role":"user","content":"hi"}],"max_tokens":5,"temperature":0}`)
 		body, _ := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
 		var reply map[string]json.RawMessage
@@ -191,7 +249,7 @@ func TestBrowserNodeSendsReportedCountsOnly(t *testing.T) {
 		}
 		checkLog("Served call")
 
-		rows, err := s.st.ListUsage(t.Context(), tabID)
+		rows, err := p.s.st.ListUsage(t.Context(), tabID)
 		if err != nil || len(rows) != len(seen)+1 {
 			t.Fatalf("%s: ledger holds %d rows, err %v, want %d", c.name, len(rows), err, len(seen)+1)
 		}

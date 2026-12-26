@@ -304,3 +304,54 @@ func TestBrowserNodeFailedCallsSayWhy(t *testing.T) {
 		}
 	}
 }
+
+// TestBrowserNodeSlotWaitsForTheTab: a call that ends before the tab has finished it sends the tab
+// a cancel and holds the tab's slot until the tab's done or error, which a page that knows no
+// cancel sends when its answer ends. A tab that says nothing gets its slot back after
+// browserCancelWait.
+func TestBrowserNodeSlotWaitsForTheTab(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		free func(e *gwEnv, tab *relayTab, id string)
+	}{
+		{"done", func(_ *gwEnv, tab *relayTab, id string) { tab.send(chunkFrame(id, "late"), doneFrame(id)) }},
+		{"error", func(_ *gwEnv, tab *relayTab, id string) {
+			tab.send(map[string]any{"type": "error", "req_id": id, "message": "aborted"})
+		}},
+		{"no word", func(e *gwEnv, _ *relayTab, _ string) { e.clock.Advance(browserCancelWait) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, tab, key := relayEnv(t)
+			busy := func() bool { return e.gw.listBrowserNodeViews()[0].Busy }
+			first := callTab(e, tab, key, httptest.NewRecorder(), tabBody(true))
+			id := tab.next("req").ReqID
+			first.leave()
+			waitClosed(t, "the first call's end", first.ended)
+			if f := tab.next("cancel"); f.ReqID != id {
+				t.Fatalf("cancel for %q, want %q", f.ReqID, id)
+			}
+			w := httptest.NewRecorder()
+			waitClosed(t, "the refusal", callTab(e, tab, key, w, tabBody(false)).ended)
+			if w.Code != http.StatusTooManyRequests || !busy() {
+				t.Fatalf("a call before the tab confirmed: status %d, busy %v, want 429 and true", w.Code, busy())
+			}
+
+			tc.free(e, tab, id)
+			waitFor(t, "the slot", func() bool { return !busy() })
+			w = httptest.NewRecorder()
+			next := callTab(e, tab, key, w, tabBody(false))
+			nextID := tab.next("req").ReqID
+			tab.send(doneFrame(id), chunkFrame(id, "stale"), chunkFrame(nextID, "fresh"), doneFrame(nextID))
+			waitClosed(t, "the next call's end", next.ended)
+			if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"content":"fresh"`) {
+				t.Errorf("the next call got %d %s", w.Code, w.Body)
+			}
+			tab.taken()
+			select {
+			case f := <-tab.frames:
+				t.Errorf("a finished call sent the tab %+v", f)
+			default:
+			}
+		})
+	}
+}

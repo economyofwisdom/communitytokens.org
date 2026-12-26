@@ -31,6 +31,7 @@ const (
 	browserTicketTTL         = 45 * time.Second
 	browserAuthTimeout       = 10 * time.Second
 	browserCallTimeout       = 90 * time.Second
+	browserCancelWait        = 90 * time.Second // longest wait for a tab to finish a call it was told to cancel
 	browserReadLimit         = 1 << 20
 	browserMaxTokensCap      = 1024
 	browserMaxReportedTokens = 16_384
@@ -111,6 +112,7 @@ type browserNode struct {
 	capabilities []string
 	connectedAt  time.Time
 
+	conn    *wsConn // ws, as the hubs hold theirs
 	ws      *websocket.Conn
 	writeMu sync.Mutex
 	cancel  context.CancelFunc
@@ -151,6 +153,7 @@ type browserCall struct {
 	buffered int
 	err      error // why the call failed, given to the caller after events
 	tabDone  bool  // the tab has sent its done or error frame
+	ended    bool  // the caller's side is over, and the slot waits for tabDone
 }
 
 func (c *browserCall) poke() {
@@ -178,6 +181,34 @@ func (n *browserNode) release(c *browserCall) {
 	}
 }
 
+// end is the end of the caller's side of c. The slot is free once the tab has finished the call too,
+// and end reports whether it still works on it.
+func (n *browserNode) end(c *browserCall) (working bool) {
+	n.callMu.Lock()
+	defer n.callMu.Unlock()
+	c.ended, c.events = true, nil
+	if n.call == c && c.tabDone {
+		n.call = nil
+	}
+	return n.call == c
+}
+
+// endBrowserCall ends c. A tab still at work on it is told to cancel, as an agent is (Stream.Close),
+// and keeps its slot until it sends the call's done or error frame. A page from before the cancel
+// frame ignores it and sends its done when the answer ends. After browserCancelWait the slot is free
+// whatever the tab says.
+func (g *Gateway) endBrowserCall(ctx context.Context, node *browserNode, c *browserCall) {
+	if !node.end(c) {
+		return
+	}
+	g.hub.AfterFunc(browserCancelWait, func() { node.release(c) })
+	go func() {
+		_ = node.conn.send(ctx, g.hub.SendTimeout, "cancel", func(ctx context.Context) error {
+			return wsjson.Write(ctx, node.ws, map[string]any{"type": "cancel", "req_id": c.reqID})
+		}) // a failed write closes the websocket
+	}()
+}
+
 func (n *browserNode) isBusy() bool {
 	n.callMu.Lock()
 	defer n.callMu.Unlock()
@@ -194,6 +225,12 @@ func (n *browserNode) deliver(ev browserNodeEvent) {
 		return
 	}
 	c.tabDone = ev.Type != "chunk"
+	if c.ended {
+		if c.tabDone {
+			n.call = nil
+		}
+		return
+	}
 	cost := browserFrameCost + len(ev.Delta) + len(ev.Content)
 	switch {
 	case c.err != nil, ev.Type == "chunk" && ev.Delta == "":
@@ -541,6 +578,7 @@ func (g *Gateway) serveBrowserAgent(w http.ResponseWriter, r *http.Request) {
 		gpu:          cleanBrowserText(hello.GPU, browserMaxEngineText, "Browser CPU/GPU"),
 		capabilities: []string{"chat"},
 		connectedAt:  now,
+		conn:         newWSConn(ws, "tab", "browser node "+ticket.ID, browserReadLimit),
 		ws:           ws,
 		cancel:       cancel,
 	}
@@ -833,7 +871,7 @@ func (g *Gateway) serveBrowserNodeChat(w http.ResponseWriter, r *http.Request, n
 		writeError(w, http.StatusTooManyRequests, "browser node is busy (1 slot)")
 		return
 	}
-	defer node.release(call)
+	defer g.endBrowserCall(sctx, node, call)
 
 	ctx := r.Context()
 	started := g.now()

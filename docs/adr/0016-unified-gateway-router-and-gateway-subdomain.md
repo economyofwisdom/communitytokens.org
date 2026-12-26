@@ -37,6 +37,7 @@ Issue #166 asks for a unified OpenAI-compatible router so callers can treat the 
   - Dedicated `ct-agent` boxes handle default unified routing. Test boxes (`test-*`) stay excluded from fleet routing.
   - Callers opt into vouched `BrowserNode.exe` tabs explicitly with `X-CT-Node-Kind: wasm-tab` (or `any`), or by prefixing the model with `browser:` (for example `browser:auto`).
   - A tab's call has the safeguards of a box's call. The gateway holds up to 8 MiB of the answer for a slow caller and fails the call past that, so no word goes missing under a 200. A failed call gives the caller the error, as the reply's status or as the last event of a stream that has begun, and writes a ledger row with the status.
+  - When a call ends before the tab has finished it, the gateway sends the tab `{"type":"cancel","req_id":...}` and holds its one slot until the tab's `done` or `error` for that call, for up to 90 seconds. The next caller meets a tab that is free, or a 429. A page that knows no `cancel` still sends its `done`.
 
 ## Consequences
 

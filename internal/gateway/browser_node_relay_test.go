@@ -448,3 +448,34 @@ func TestBrowserNodeMaxTokens(t *testing.T) {
 		t.Errorf("the tab got max_tokens %v, want %v", got, want)
 	}
 }
+
+// TestBrowserNodeBatchFirstToken: the ledger's first-token time for an answer in one body is when
+// the tab's first words came, and stays empty when they all came at the end.
+func TestBrowserNodeBatchFirstToken(t *testing.T) {
+	e, tab, key := relayEnv(t)
+	for _, chunked := range []bool{true, false} {
+		w := httptest.NewRecorder()
+		call := callTab(e, tab, key, w, tabBody(false))
+		id := tab.next("req").ReqID
+		if chunked {
+			e.clock.Advance(2 * time.Second)
+			tab.send(chunkFrame(id, "Hello."))
+			tab.taken()
+		}
+		e.clock.Advance(3 * time.Second)
+		done := doneFrame(id)
+		done["content"] = "Hello."
+		tab.send(done)
+		waitClosed(t, "the call's end", call.ended)
+		if !strings.Contains(w.Body.String(), `"content":"Hello."`) {
+			t.Errorf("chunked %v: reply %s", chunked, w.Body)
+		}
+	}
+	rows := tabRows(t, e, tab, 2)
+	if a := rows[0]; a.TTFTMS == nil || *a.TTFTMS != 2000 || a.DurationMS != 5000 {
+		t.Errorf("words at 2 s: ledger row %+v, want ttft_ms 2000 and duration_ms 5000", a)
+	}
+	if b := rows[1]; b.TTFTMS != nil || b.DurationMS != 3000 {
+		t.Errorf("words at the end alone: ledger row %+v, want no ttft_ms and duration_ms 3000", b)
+	}
+}

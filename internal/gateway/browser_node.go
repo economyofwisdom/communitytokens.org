@@ -64,6 +64,8 @@ type browserNodeEvent struct {
 	Message          string `json:"message,omitempty"`
 	PromptTokens     *int   `json:"prompt_tokens,omitempty"`
 	CompletionTokens *int   `json:"completion_tokens,omitempty"`
+
+	at time.Time // when the gateway read the frame
 }
 
 // tokens returns the counts the tab reported, nil for one it left out or one outside 0 to
@@ -653,7 +655,8 @@ func (g *Gateway) serveBrowserAgent(w http.ResponseWriter, r *http.Request) {
 		if err := wsjson.Read(ctx, ws, &ev); err != nil {
 			return
 		}
-		node.conn.touch(g.now())
+		ev.at = g.now()
+		node.conn.touch(ev.at)
 		switch ev.Type {
 		case "pong", "ping":
 		case "chunk", "done", "error":
@@ -971,9 +974,9 @@ func (g *Gateway) serveBrowserNodeChat(w http.ResponseWriter, r *http.Request, n
 			b, _ := json.Marshal(v)
 			_, _ = fmt.Fprintf(w, "data: %s\n\n", b)
 		}
-		words := func(text string) {
+		words := func(text string, at time.Time) {
 			if firstTokenAt.IsZero() {
-				firstTokenAt = g.now()
+				firstTokenAt = at
 			}
 			event(reply("chat.completion.chunk", map[string]any{"delta": map[string]any{"content": text}}))
 		}
@@ -984,12 +987,12 @@ func (g *Gateway) serveBrowserNodeChat(w http.ResponseWriter, r *http.Request, n
 				return
 			}
 			if ev.Type == "chunk" {
-				words(ev.Delta)
+				words(ev.Delta, ev.at)
 				flush()
 				continue
 			}
 			if !begun && ev.Content != "" {
-				words(ev.Content)
+				words(ev.Content, ev.at)
 			}
 			prompt, completion := ev.tokens()
 			event(withBrowserUsage(reply("chat.completion.chunk", map[string]any{
@@ -1010,10 +1013,10 @@ func (g *Gateway) serveBrowserNodeChat(w http.ResponseWriter, r *http.Request, n
 			fail(err)
 			return
 		}
-		if firstTokenAt.IsZero() {
-			firstTokenAt = g.now()
-		}
 		if ev.Type == "chunk" {
+			if firstTokenAt.IsZero() {
+				firstTokenAt = ev.at
+			}
 			buf.WriteString(ev.Delta)
 			continue
 		}

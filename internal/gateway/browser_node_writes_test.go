@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -90,5 +91,56 @@ func TestBrowserNodeOutlastsACallersRequest(t *testing.T) {
 	waitClosed(t, "the next call's end", next.ended)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "served") {
 		t.Errorf("the next call got %d %s", w.Code, w.Body)
+	}
+}
+
+// TestBrowserNodeWriteDeadline: each write of a tab's answer to its caller has the proxy's
+// WriteTimeout. Past it the call ends as a caller who left, on the tab's own route and through the
+// pool, and the slot is free once the tab stops.
+func TestBrowserNodeWriteDeadline(t *testing.T) {
+	for _, route := range []string{"direct", "pool"} {
+		for _, stream := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/stream=%v", route, stream), func(t *testing.T) {
+				e := newGatewayEnv(t, nil, quietHub, func(g *Gateway) { g.proxy.WriteTimeout = 300 * time.Millisecond })
+				key := e.enroll("sev", testCard("sev-mac"), "").ownerKey
+				tab := shareTab(t, e, key, true)
+
+				addr := strings.TrimPrefix(e.srv.URL, "http://")
+				var d net.Dialer
+				conn, err := d.DialContext(t.Context(), "tcp", addr)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = conn.Close() }()
+				if tc, ok := conn.(*net.TCPConn); ok {
+					_ = tc.SetReadBuffer(4 << 10)
+				}
+				path, body := "/api/browser-nodes/"+tab.id+"/v1/chat/completions", tabBody(stream)
+				if route == "pool" {
+					path, body = "/v1/chat/completions", strings.Replace(body, "{", `{"model":"browser:auto",`, 1)
+				}
+				if _, err := fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: communitytokens.org\r\nAuthorization: Bearer %s\r\n"+
+					"Content-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", path, key, len(body), body); err != nil {
+					t.Fatal(err)
+				}
+				id := tab.next("req").ReqID
+				piece := strings.Repeat("x", 64<<10)
+				for range 110 { // 7 MB, read by nobody
+					tab.send(chunkFrame(id, piece))
+				}
+				if !stream {
+					tab.send(doneFrame(id))
+				} else {
+					if f := tab.next("cancel"); f.ReqID != id {
+						t.Fatalf("cancel for %q, want %q", f.ReqID, id)
+					}
+					tab.send(doneFrame(id))
+				}
+				waitFor(t, "the slot", func() bool { return !e.gw.listBrowserNodeViews()[0].Busy })
+				if row := tabRows(t, e, tab, 1)[0]; row.Status != 499 {
+					t.Errorf("ledger status %d, want 499", row.Status)
+				}
+			})
+		}
 	}
 }

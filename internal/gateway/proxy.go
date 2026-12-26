@@ -607,26 +607,7 @@ func (p *Proxy) relayStream(w http.ResponseWriter, r *http.Request, box, model s
 		w.Header().Set("Cache-Control", "no-cache")
 	}
 	w.WriteHeader(status)
-	rc := http.NewResponseController(w)
-	// out writes b to the consumer and flushes it, the head alone when b is nil, each time within
-	// WriteTimeout. A consumer that stops reading fails the write, and the deferred Close frees the
-	// slot. The deadline is on the consumer's connection, so it is wall-clock time, never p.now.
-	out := func(b []byte) error {
-		if p.WriteTimeout > 0 {
-			if err := rc.SetWriteDeadline(time.Now().Add(p.WriteTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
-				return err
-			}
-		}
-		if len(b) > 0 {
-			if _, err := w.Write(b); err != nil { //nolint:gosec // G705: Content-Type is restricted by allowedResponseType to non-executable types with X-Content-Type-Options: nosniff
-				return err
-			}
-		}
-		if err := rc.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
-			return err
-		}
-		return nil
-	}
+	out := p.consumerWriter(w) // a failed write ends the call, and the deferred Close frees the slot
 	// left is the blame when the caller leaves. An answer in one body has come whole by now, since Do
 	// waits for the first body frame; a stream has begun to answer at its first word or tool call.
 	left := func() blame { return p.leftBlame(box, model, req, s.slotAt, !m.sse || m.answered) }
@@ -664,6 +645,29 @@ func (p *Proxy) relayStream(w http.ResponseWriter, r *http.Request, box, model s
 		if out(chunk) != nil {
 			return statusOf(context.Canceled), m, false, unwritten(gone)
 		}
+	}
+}
+
+// consumerWriter returns the write of a relayed answer to its consumer: it writes b and flushes it,
+// the head alone when b is nil, each time within WriteTimeout. A consumer that stops reading fails
+// the write. The deadline is on the consumer's connection, so it is wall-clock time, never p.now.
+func (p *Proxy) consumerWriter(w http.ResponseWriter) func(b []byte) error {
+	rc := http.NewResponseController(w)
+	return func(b []byte) error {
+		if p.WriteTimeout > 0 {
+			if err := rc.SetWriteDeadline(time.Now().Add(p.WriteTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+				return err
+			}
+		}
+		if len(b) > 0 {
+			if _, err := w.Write(b); err != nil { //nolint:gosec // G705: Content-Type is restricted by allowedResponseType to non-executable types with X-Content-Type-Options: nosniff
+				return err
+			}
+		}
+		if err := rc.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			return err
+		}
+		return nil
 	}
 }
 

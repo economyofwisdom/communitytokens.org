@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -696,10 +695,10 @@ func (g *Gateway) recordBrowserUsage(ctx context.Context, node *browserNode, key
 	durMS := max(int(g.now().Sub(started).Milliseconds()), 0)
 	if status == http.StatusOK {
 		node.callsServed.Add(1)
-	}
-	for _, n := range []*int{prompt, completion} {
-		if n != nil {
-			node.tokensServed.Add(int64(*n))
+		for _, n := range []*int{prompt, completion} {
+			if n != nil {
+				node.tokensServed.Add(int64(*n))
+			}
 		}
 	}
 	if err := g.st.InsertUsage(ctx, store.Usage{
@@ -885,12 +884,9 @@ func (g *Gateway) serveBrowserNodeChat(w http.ResponseWriter, r *http.Request, n
 	record := func(status int, prompt, completion *int) {
 		g.recordBrowserUsage(sctx, node, callerKey.ID, model, started, firstTokenAt, status, prompt, completion)
 	}
-	flusher, _ := w.(http.Flusher)
-	flush := func() {
-		if flusher != nil {
-			flusher.Flush()
-		}
-	}
+	out := g.proxy.consumerWriter(w)
+	// left records a caller who has gone, which a failed write says, with any counts the tab reported.
+	left := func(prompt, completion *int) { record(statusOf(context.Canceled), prompt, completion) }
 	begun := false // the stream's first event has gone out
 	// fail ends the call as the hub's relay ends a box's (Proxy.relayStream): a caller still there gets
 	// the error, as the reply's status or as the last event of a stream that has begun, and the ledger
@@ -906,8 +902,7 @@ func (g *Gateway) serveBrowserNodeChat(w http.ResponseWriter, r *http.Request, n
 			status = te.status
 		}
 		if begun {
-			_, _ = fmt.Fprintf(w, "data: %s\n\n", errorJSON(err.Error()))
-			flush()
+			_ = out([]byte("data: " + string(errorJSON(err.Error())) + "\n\n"))
 		} else {
 			writeError(w, status, err.Error())
 		}
@@ -955,7 +950,7 @@ func (g *Gateway) serveBrowserNodeChat(w http.ResponseWriter, r *http.Request, n
 	}
 
 	if req.Stream {
-		event := func(v map[string]any) {
+		event := func(v map[string]any, after string) error {
 			if !begun {
 				begun = true
 				setHeaders()
@@ -964,13 +959,13 @@ func (g *Gateway) serveBrowserNodeChat(w http.ResponseWriter, r *http.Request, n
 				w.Header().Set("X-Accel-Buffering", "no")
 			}
 			b, _ := json.Marshal(v)
-			_, _ = fmt.Fprintf(w, "data: %s\n\n", b)
+			return out([]byte("data: " + string(b) + "\n\n" + after))
 		}
-		words := func(text string, at time.Time) {
+		words := func(text string, at time.Time) error {
 			if firstTokenAt.IsZero() {
 				firstTokenAt = at
 			}
-			event(reply("chat.completion.chunk", map[string]any{"delta": map[string]any{"content": text}}))
+			return event(reply("chat.completion.chunk", map[string]any{"delta": map[string]any{"content": text}}), "")
 		}
 		for {
 			ev, err := node.next(ctx, call)
@@ -979,20 +974,24 @@ func (g *Gateway) serveBrowserNodeChat(w http.ResponseWriter, r *http.Request, n
 				return
 			}
 			if ev.Type == "chunk" {
-				words(ev.Delta, ev.at)
-				flush()
+				if words(ev.Delta, ev.at) != nil {
+					left(nil, nil)
+					return
+				}
 				continue
 			}
-			if !begun && ev.Content != "" {
-				words(ev.Content, ev.at)
-			}
 			prompt, completion := ev.tokens()
-			event(withBrowserUsage(reply("chat.completion.chunk", map[string]any{
+			if !begun && ev.Content != "" && words(ev.Content, ev.at) != nil {
+				left(prompt, completion)
+				return
+			}
+			if event(withBrowserUsage(reply("chat.completion.chunk", map[string]any{
 				"delta":         map[string]any{},
 				"finish_reason": finishOf(ev),
-			}), prompt, completion))
-			_, _ = io.WriteString(w, "data: [DONE]\n\n")
-			flush()
+			}), prompt, completion), "data: [DONE]\n\n") != nil {
+				left(prompt, completion)
+				return
+			}
 			record(http.StatusOK, prompt, completion)
 			return
 		}
@@ -1017,12 +1016,17 @@ func (g *Gateway) serveBrowserNodeChat(w http.ResponseWriter, r *http.Request, n
 			content = ev.Content
 		}
 		prompt, completion := ev.tokens()
-		record(http.StatusOK, prompt, completion)
 		setHeaders()
-		writeJSON(w, http.StatusOK, withBrowserUsage(reply("chat.completion", map[string]any{
+		w.Header().Set("Content-Type", "application/json")
+		b, _ := json.Marshal(withBrowserUsage(reply("chat.completion", map[string]any{
 			"message":       map[string]any{"role": "assistant", "content": content},
 			"finish_reason": finishOf(ev),
 		}), prompt, completion))
+		if out(append(b, '\n')) != nil {
+			left(prompt, completion)
+			return
+		}
+		record(http.StatusOK, prompt, completion)
 		return
 	}
 }

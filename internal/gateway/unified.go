@@ -1214,24 +1214,20 @@ func (u *unifiedResponseWriter) Write(p []byte) (int, error) {
 	return u.writeRaw(p)
 }
 
-// passPrefix sends the held start of a JSON answer, and the rest of the answer passes through.
-func (u *unifiedResponseWriter) passPrefix() error {
+// passPrefix sends the held start of a JSON answer and then rest, and what follows passes through.
+func (u *unifiedResponseWriter) passPrefix(rest []byte) error {
 	u.mode = attrModePass
 	held := u.prefixBuf
 	u.prefixBuf = nil
-	if len(held) == 0 {
-		return nil
+	for _, b := range [][]byte{held, rest} {
+		if len(b) == 0 {
+			continue
+		}
+		if _, err := u.writeRaw(b); err != nil {
+			return err
+		}
 	}
-	_, err := u.writeRaw(held)
-	return err
-}
-
-// boundPrefix calls passPrefix once the held start is past maxAttrHold.
-func (u *unifiedResponseWriter) boundPrefix() error {
-	if len(u.prefixBuf) <= maxAttrHold {
-		return nil
-	}
-	return u.passPrefix()
+	return nil
 }
 
 func (u *unifiedResponseWriter) writeJSON(p []byte) (int, error) {
@@ -1242,16 +1238,13 @@ func (u *unifiedResponseWriter) writeJSON(p []byte) (int, error) {
 			u.prefixBuf = append(u.prefixBuf, p[i])
 			i++
 		}
-		if i == len(p) {
-			return origLen, u.boundPrefix()
+		if len(u.prefixBuf) > maxAttrHold || (i < len(p) && p[i] != '{') {
+			if err := u.passPrefix(p[i:]); err != nil {
+				return 0, err
+			}
+			return origLen, nil
 		}
-		if p[i] != '{' {
-			if err := u.passPrefix(); err != nil {
-				return 0, err
-			}
-			if _, err := u.writeRaw(p[i:]); err != nil {
-				return 0, err
-			}
+		if i == len(p) {
 			return origLen, nil
 		}
 		u.seenBrace = true
@@ -1262,8 +1255,14 @@ func (u *unifiedResponseWriter) writeJSON(p []byte) (int, error) {
 		u.prefixBuf = append(u.prefixBuf, p[i])
 		i++
 	}
+	if len(u.prefixBuf) > maxAttrHold {
+		if err := u.passPrefix(p[i:]); err != nil {
+			return 0, err
+		}
+		return origLen, nil
+	}
 	if i == len(p) {
-		return origLen, u.boundPrefix()
+		return origLen, nil
 	}
 	u.mode = attrModePass
 	var out bytes.Buffer

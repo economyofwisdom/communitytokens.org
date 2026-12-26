@@ -86,6 +86,37 @@ func TestUnifiedWriterPieces(t *testing.T) {
 	}
 }
 
+// TestUnifiedWriterJSONPieces: a JSON answer whose start is longer than maxAttrHold goes out
+// unchanged, and one whose start is as long as that has attribution, whatever pieces it arrives in.
+func TestUnifiedWriterJSONPieces(t *testing.T) {
+	for _, start := range []int{maxAttrHold, maxAttrHold + 1} {
+		spaces := strings.Repeat(" ", start-1)
+		for _, tc := range []struct{ name, head, rest string }{
+			{"space before the object", spaces + "{", `"n":1}`},
+			{"space inside the object", "{" + spaces, `"n":1}`},
+		} {
+			want := tc.head + tc.rest
+			if start <= maxAttrHold {
+				want = tc.head + attrOfSev + "," + tc.rest
+			}
+			for _, cut := range []int{1, start - 1, start, start + 1} {
+				u, rec := attrWriter("application/json")
+				in := tc.head + tc.rest
+				for _, piece := range []string{in[:cut], in[cut:]} {
+					if n, err := u.Write([]byte(piece)); err != nil || n != len(piece) {
+						t.Fatalf("Write = %d, %v, want %d", n, err, len(piece))
+					}
+				}
+				u.flushTail()
+				if !bytes.Equal(rec.Body.Bytes(), []byte(want)) {
+					t.Errorf("%s, a start of %d bytes cut at %d: the consumer got %d bytes that differ from the %d wanted",
+						tc.name, start, cut, rec.Body.Len(), len(want))
+				}
+			}
+		}
+	}
+}
+
 func BenchmarkUnifiedWriterLongLine(b *testing.B) {
 	p := bytes.Repeat([]byte("a"), 64)
 	for b.Loop() {

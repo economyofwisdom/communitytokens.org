@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -428,5 +429,22 @@ func TestBrowserNodeStaysThroughAFailedVouchRead(t *testing.T) {
 			call().want(t, http.StatusServiceUnavailable)
 			waitClosed(t, "the tab with no vouch to be disconnected", tab.gone)
 		})
+	}
+}
+
+// TestBrowserNodeMaxTokens: a call's max_tokens reaches the tab, no higher than
+// browserMaxTokensCap, and a call that names none gets 256.
+func TestBrowserNodeMaxTokens(t *testing.T) {
+	e, tab, key := relayEnv(t)
+	var got []int
+	for _, field := range []string{``, `"max_tokens":0,`, `"max_tokens":10,`, `"max_tokens":1024,`, `"max_tokens":1025,`, `"max_tokens":4096,`} {
+		call := callTab(e, tab, key, httptest.NewRecorder(), `{`+field+`"messages":[{"role":"user","content":"hi"}]}`)
+		f := tab.next("req")
+		got = append(got, f.MaxTokens)
+		tab.send(doneFrame(f.ReqID))
+		waitClosed(t, "the call's end", call.ended)
+	}
+	if want := []int{256, 256, 10, 1024, 1024, 1024}; !slices.Equal(got, want) {
+		t.Errorf("the tab got max_tokens %v, want %v", got, want)
 	}
 }

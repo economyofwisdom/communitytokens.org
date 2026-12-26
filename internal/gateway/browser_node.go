@@ -862,9 +862,10 @@ func (g *Gateway) serveBrowserNodeChat(w http.ResponseWriter, r *http.Request, n
 		writeError(w, http.StatusBadRequest, "messages are required")
 		return
 	}
-	if req.MaxTokens <= 0 || req.MaxTokens > browserMaxTokensCap {
+	if req.MaxTokens <= 0 {
 		req.MaxTokens = 256
 	}
+	req.MaxTokens = min(req.MaxTokens, browserMaxTokensCap)
 	model := strings.TrimSpace(req.Model)
 	if model == "" {
 		model = node.model

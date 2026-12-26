@@ -334,7 +334,7 @@ sequenceDiagram
     ds->>gh: GET workflow runs for the commit
     gh-->>ds: none queued or in progress
     ds->>ds: dist matches SHA256SUMS, BUILDINFO and the agent version line
-    ds->>sh: SSH with the pinned host key, scp 22 files to a staging folder
+    ds->>sh: SSH with the pinned host key, scp 24 files to a staging folder
     ds->>sh: sudo remote.sh start STAGING REV
     sh->>sh: refuse when the deploy lock is held
     sh->>job: systemd-run ct-deploy-ID, detached from SSH
@@ -423,7 +423,7 @@ Both deploy and rollback switch binaries and leave the database file in place. A
 | `/opt/ct` | root, link | the current release; replaced by a new link and one rename | the switch | `deploy/remote.sh:60`, `:509-513` |
 | `/opt/ct-releases/` | root, 0755 | one folder per release | setup | `deploy/remote.sh:59`, `:443` |
 | `/opt/ct-releases/UTC-REV/ct-gateway` | root, 0755 | the gateway binary, from `ct-gateway-linux-arm64` | release | `deploy/remote.sh:616-619` |
-| `/opt/ct-releases/UTC-REV/dl/` | root, 0755; files 0644 | the six agent binaries, the four `ct-exec` binaries, `install.sh` and `SHA256SUMS`, served at the URL paths `/install.sh` and `/dl/` | release | `deploy/remote.sh:75-77`, `:617-619`; `deploy/ct-gateway.service:17` |
+| `/opt/ct-releases/UTC-REV/dl/` | root, 0755; files 0644 | the six agent binaries, the four `ct-exec` binaries, `install.sh`, `LICENSE`, `THIRD_PARTY_NOTICES` and `SHA256SUMS`, served at the URL paths `/install.sh` and `/dl/` | release | `deploy/remote.sh:75-77`, `:617-619`; `deploy/ct-gateway.service:17` |
 | `/opt/ct-releases/UTC-REV/config/` | root, 0755; files 0644 | the two units and the Caddyfile this release runs under, and the nightly copy's script, unit and timer, which a rollback to it puts back. A release made before releases kept `config/` gets the units and Caddyfile it ran under, from the next deploy's `before/` | release | `deploy/remote.sh:247-251`, `:621-622`, `:638-649` |
 | `/opt/ct-releases/UTC-REV/RELEASE` | root | revision, install time, the gateway's version line, the Go version line | release | `deploy/remote.sh:628-629` |
 | `/opt/ct-releases/PREVIOUS` | root | the full path of the release before the current one | the three switches | `deploy/remote.sh:61`, `:515-527` |

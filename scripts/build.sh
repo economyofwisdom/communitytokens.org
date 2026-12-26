@@ -11,6 +11,11 @@
 # commit, the agent version and `go version`; it names the builder's platform, so SHA256SUMS leaves
 # it out.
 #
+# LICENSE and THIRD_PARTY_NOTICES go with the binaries and are listed in SHA256SUMS. The notices
+# hold the licence texts of every module linked into any of them, of the Go standard library and of
+# what the gateway embeds; scripts/third-party-notices.sh makes them from the module cache, and a
+# linked module with no licence file fails the build (ADR 0067).
+#
 # Other files in OUT (dist/screenshots/, say) are left alone.
 #
 # Usage: scripts/build.sh [OUT]     (OUT is relative to the repository root)
@@ -56,9 +61,17 @@ mkdir -p "${out}"
 stage=$(mktemp -d "${out}/.build.XXXXXX")
 trap 'rm -rf "${stage}"' EXIT
 
+# One line per linked package for scripts/third-party-notices.sh: module, version, its folder, the
+# package's folder. The standard library's folder is GOROOT: go list gives the packages vendored in it
+# another .Root.
+goroot=$(go env GOROOT)
+linked="{{if .Standard}}Go standard library	${toolchain}	${goroot}	{{.Dir}}
+{{else}}{{with .Module}}{{if not .Main}}{{.Path}}	{{.Version}}	{{.Dir}}	{{\$.Dir}}
+{{end}}{{end}}{{end}}"
 build() { # build GOOS GOARCH PACKAGE NAME LDFLAGS
 	echo "building ${4}"
 	GOOS=$1 GOARCH=$2 go build -trimpath -buildvcs=false -ldflags "$5" -o "${stage}/$4" "$3"
+	GOOS=$1 GOARCH=$2 go list -deps -f "${linked}" "$3" >>"${stage}/.linked"
 }
 gateway_flags="-s -w -X main.version=${version} -X main.revision=${revision}"
 agent_flags="-s -w -X ${mod}/internal/agent.Version=${version} -X ${mod}/internal/agent.Revision=${revision}"
@@ -77,12 +90,17 @@ cp deploy/install.sh "${stage}/install.sh"
 chmod 0755 "${stage}"/ct-*
 chmod 0644 "${stage}/install.sh"
 
+cp LICENSE "${stage}/LICENSE"
+scripts/third-party-notices.sh <"${stage}/.linked" >"${stage}/THIRD_PARTY_NOTICES"
+chmod 0644 "${stage}/LICENSE" "${stage}/THIRD_PARTY_NOTICES"
+
 if command -v sha256sum >/dev/null; then sum=(sha256sum); else sum=(shasum -a 256); fi
-(cd "${stage}" && "${sum[@]}" ct-agent-* ct-exec-* ct-gateway-* install.sh >SHA256SUMS)
+(cd "${stage}" && "${sum[@]}" ct-agent-* ct-exec-* ct-gateway-* install.sh LICENSE THIRD_PARTY_NOTICES >SHA256SUMS)
 printf 'revision %s\nagent version %s\n%s\n' "${revision}" "${version}" "${goversion}" >"${stage}/BUILDINFO"
 chmod 0644 "${stage}/SHA256SUMS" "${stage}/BUILDINFO"
 
-rm -f "${out}"/ct-agent-* "${out}"/ct-exec-* "${out}"/ct-gateway-* "${out}/install.sh" "${out}/SHA256SUMS" "${out}/BUILDINFO"
+rm -f "${out}"/ct-agent-* "${out}"/ct-exec-* "${out}"/ct-gateway-* "${out}/install.sh" "${out}/SHA256SUMS" "${out}/BUILDINFO" \
+	"${out}/LICENSE" "${out}/THIRD_PARTY_NOTICES"
 mv "${stage}"/* "${out}/"
 
 printf '\n%s\nversion %s, revision %s, in %s:\n' "${goversion}" "${version}" "${revision}" "${out}"

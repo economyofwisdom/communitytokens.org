@@ -69,6 +69,8 @@ readonly REPO=economyofwisdom/communitytokens.org
 readonly AGENTS="ct-agent-darwin-arm64 ct-agent-darwin-amd64 ct-agent-linux-arm64 ct-agent-linux-amd64
 	ct-agent-windows-amd64.exe ct-agent-windows-arm64.exe"
 readonly EXECS="ct-exec-darwin-arm64 ct-exec-darwin-amd64 ct-exec-linux-arm64 ct-exec-linux-amd64"
+# The licence texts scripts/build.sh ships with the binaries (ADR 0067).
+readonly LICENCES="LICENSE THIRD_PARTY_NOTICES"
 readonly REMOTE=/usr/local/lib/ct/deploy-remote.sh
 readonly JOBS=/var/lib/ct-deploy
 
@@ -304,7 +306,7 @@ local_checks() { # sets rev
 	ci_green "${commit}" ||
 		die "commit ${rev} has not passed CI: deploy a commit whose ci-status check runs all succeeded (definition of done, item 7)"
 
-	for f in ct-gateway-linux-arm64 ${AGENTS} ${EXECS} install.sh SHA256SUMS BUILDINFO; do
+	for f in ct-gateway-linux-arm64 ${AGENTS} ${EXECS} install.sh ${LICENCES} SHA256SUMS BUILDINFO; do
 		[[ -f "${dist}/${f}" ]] || die "dist/${f} is missing: run scripts/build.sh"
 	done
 	(cd "${dist}" && shasum -a 256 --check --quiet SHA256SUMS) || die "dist/ does not match dist/SHA256SUMS: run scripts/build.sh"
@@ -329,7 +331,7 @@ files=()
 upload_files() { # the files a deploy uploads, into files
 	local f
 	files=()
-	for f in ct-gateway-linux-arm64 ${AGENTS} ${EXECS} install.sh SHA256SUMS BUILDINFO; do files+=("${dist}/${f}"); done
+	for f in ct-gateway-linux-arm64 ${AGENTS} ${EXECS} install.sh ${LICENCES} SHA256SUMS BUILDINFO; do files+=("${dist}/${f}"); done
 	for f in remote.sh Caddyfile ct-gateway.service caddy.service; do files+=("${config}/${f}"); done
 	# The nightly copy to S3 (ADR 0061). A missing part leaves the deploy to go on, and the host warns.
 	for f in ct-backup.sh ct-backup.service ct-backup.timer aws/backup.env; do

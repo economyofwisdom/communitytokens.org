@@ -136,7 +136,7 @@ Tests that need a flag skip without it, and `check.sh` unsets all three flags at
 | budget | runs `./check.sh default` twice; fails when the second run fails or takes over the budget, 60 s by default | by hand at 60 s; nightly at 120 s | `check.sh:39-43`, `check.sh:91`, `check.sh:624-645` |
 | setup | sets `core.hooksPath` to `.githooks` and installs the five pinned tools | once per worktree | `check.sh:86`, `check.sh:698-702` |
 
-The gate files are `check.sh`, `test.sh`, `.gitleaks.toml`, `.golangci.yml`, `go.mod`, `internal/agent/agent.go` (its `Version` line is read by `scripts/build.sh` and `deploy/deploy.sh`) and everything under `scripts/`, `.githooks/`, `.claude/`, `tools/`, `.github/`, `deploy/` and `testdata/secrets/`, which are the files a `scripts/test/*.sh` tests or reads (`check.sh:97-101`). A change to one makes CI run `selftest`.
+The gate files are `check.sh`, `test.sh`, `.gitleaks.toml`, `.golangci.yml`, `go.mod`, `internal/agent/agent.go` (its `Version` line is read by `scripts/build.sh` and `deploy/deploy.sh`) and everything under `scripts/`, `.githooks/`, `.claude/`, `tools/`, `.github/`, `deploy/` and `testdata/secrets/`, with `LICENSE`, `web/vendor/`, `web/fonts/` and `web/chat/fonts/`, which are the files a `scripts/test/*.sh` tests or reads (`check.sh:97-101`). A change to one makes CI run `selftest`.
 
 `test.sh` runs `default`, `selftest`, `integration`, `browser`, `engine`, `fuzz` and `soak` in turn, each as a separate `./check.sh <stage>` call, and ends with `test.sh: 7 stages passed in N s` (`test.sh:14-27`).
 
@@ -198,9 +198,9 @@ sequenceDiagram
   dep->>api: GET workflow runs for the commit
   api-->>dep: status of each run
   dep->>dep: refuse while a run is queued or in progress
-  dep->>dist: check fourteen files, SHA256SUMS, install.sh, BUILDINFO, agent version
+  dep->>dist: check sixteen files, SHA256SUMS, install.sh, BUILDINFO, agent version
   dep->>host: SSH with the host key pinned in deploy/aws/known_hosts
-  dep->>host: scp 18 files, then sudo remote.sh start
+  dep->>host: scp 24 files, then sudo remote.sh start
   Note over host: a detached job holds the deploy lock and runs setup, release folder, backup, switch, restart and health checks
   alt health check fails
     host-->>dep: job failed, the host switched back to the previous release if there was one
@@ -222,7 +222,7 @@ sequenceDiagram
 | 4 | On the gate's branch | after `git fetch --prune`, HEAD is on no branch the gate accepts, or origin cannot be reached. The gate reads the branch heads from `git ls-remote --heads origin`, and a local ref counts for nothing. The `deploy.sh` on `origin/main` holds the exact line `readonly RELEASE_GATE=origin-main` (`deploy/deploy.sh:56`), so only `origin/main` is accepted. The script still carries a fallback to `origin/build/demo` for a `main` whose `deploy.sh` lacks that line; `scripts/test/test_deploy_gate.sh` tests both cases | `deploy/deploy.sh:53-57`, `deploy/deploy.sh:169-203`, `deploy/deploy.sh:259-276` |
 | 5 | ci-status | `gh` is missing; the paginated GET of check runs named `ci-status` with `filter=all` fails or returns none; or any attempt, a re-run included, ends short of `completed` with `success` | `deploy/deploy.sh:213-239` |
 | 6 | Workflow runs | the paginated GET of workflow runs for the commit fails, or any run is still queued or in progress | `deploy/deploy.sh:240-253` |
-| 7 | Files | any of the fourteen files in `dist/` is missing | `deploy/deploy.sh:281-283` |
+| 7 | Files | any of the sixteen files in `dist/` is missing | `deploy/deploy.sh:281-283` |
 | 8 | Checksums | `shasum -a 256 --check SHA256SUMS` fails in `dist/` | `deploy/deploy.sh:284` |
 | 9 | Installer | `dist/install.sh` differs from `deploy/install.sh` | `deploy/deploy.sh:285` |
 | 10 | Revision | `BUILDINFO` names a revision other than HEAD, so a build from a changed tree (stamped `-dirty`) fails here | `deploy/deploy.sh:286-287`, `scripts/build.sh:39-41` |
@@ -230,7 +230,7 @@ sequenceDiagram
 
 A failed or cancelled `ci-status` attempt refuses its commit for good, a re-run's pass included, and the way out is a new commit. When CI cannot run (the organization's Actions minutes used up under a $0 spending limit), no new commit gets a green `ci-status`, every deploy is refused, and no flag gets past that; `docs/operations.md`, "When CI cannot run", gives the way back (`deploy/deploy.sh:21-23`, `docs/adr/0006-gates-and-the-free-plan.md`). A `workflow_dispatch` on a branch's commit cancels the push run still going on it, which counts the same way (`deploy/deploy.sh:24-26`, `.github/workflows/ci.yml:35-40`). Both reads are GETs made with the operator's own `gh` login (`deploy/deploy.sh:219`, `deploy/deploy.sh:240`).
 
-Once the gate passes, `deploy.sh` opens one SSH connection with the host key pinned in `deploy/aws/known_hosts` and agent and port forwarding off (`deploy/deploy.sh:109-120`). When SSH fails, it prints this laptop's public address and stops, leaving the security group as it is (`deploy/deploy.sh:146-154`). It uploads eighteen files, fourteen from `dist/` (the gateway, six agent builds, four `ct-exec` builds, `install.sh`, `SHA256SUMS` and `BUILDINFO`) and four from `deploy/`, and starts a deploy job that runs on the host detached from the SSH session and holds the host's deploy lock (`deploy/deploy.sh:303-323`, `deploy/remote.sh:100-109`, `deploy/remote.sh:122-145`). The job installs the release in a new folder, backs up the SQLite database, switches `/opt/ct` to it, restarts `ct-gateway` and runs six health checks; on a failed check it switches back to the previous release, and puts back the units and Caddyfile it replaced, when there is one (`deploy/remote.sh:423-459`, `deploy/remote.sh:485-542`). Back on the laptop, `deploy.sh` asks `https://communitytokens.org/api/boxes` up to 30 times, 2 s apart, then compares the served `/install.sh` and `/dl/SHA256SUMS` byte for byte with `dist/`; a failure starts a rollback job (`deploy/deploy.sh:347-379`, `deploy/deploy.sh:436-439`). [4-deployment.md](4-deployment.md) walks the host side step by step.
+Once the gate passes, `deploy.sh` opens one SSH connection with the host key pinned in `deploy/aws/known_hosts` and agent and port forwarding off (`deploy/deploy.sh:109-120`). When SSH fails, it prints this laptop's public address and stops, leaving the security group as it is (`deploy/deploy.sh:146-154`). It uploads sixteen files from `dist/` (the gateway, six agent builds, four `ct-exec` builds, `install.sh`, `LICENSE`, `THIRD_PARTY_NOTICES`, `SHA256SUMS` and `BUILDINFO`) with its files from `deploy/`, and starts a deploy job that runs on the host detached from the SSH session and holds the host's deploy lock (`deploy/deploy.sh:303-323`, `deploy/remote.sh:100-109`, `deploy/remote.sh:122-145`). The job installs the release in a new folder, backs up the SQLite database, switches `/opt/ct` to it, restarts `ct-gateway` and runs six health checks; on a failed check it switches back to the previous release, and puts back the units and Caddyfile it replaced, when there is one (`deploy/remote.sh:423-459`, `deploy/remote.sh:485-542`). Back on the laptop, `deploy.sh` asks `https://communitytokens.org/api/boxes` up to 30 times, 2 s apart, then compares the served `/install.sh` and `/dl/SHA256SUMS` byte for byte with `dist/`; a failure starts a rollback job (`deploy/deploy.sh:347-379`, `deploy/deploy.sh:436-439`). [4-deployment.md](4-deployment.md) walks the host side step by step.
 
 `deploy/deploy.sh --rollback` reads no `ci-status`: it returns `/opt/ct` to the release served before (`deploy/deploy.sh:19-20`, `deploy/deploy.sh:420-429`).
 

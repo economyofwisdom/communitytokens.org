@@ -32,7 +32,8 @@ var htmlSinks = regexp.MustCompile(`\binnerHTML\b|\bouterHTML\b|\binsertAdjacent
 var ourScripts = []string{"app.js", "badges.js", "browser-node-worker.js", "browser-node.js", "chat/messenger.js", "common.js", "dashboard.js", "donate.js", "hero.js", "leaderboard.js", "network-map.js", "own-box.js", "security.js", "showcase.js", "window-buttons.js"}
 
 // pinnedVendorScripts are self-hosted third-party browser runtimes allowed only on /browser-node,
-// pinned by exact SHA-256 so nothing unauthorized can be added or altered.
+// pinned by exact SHA-256 so nothing unauthorized can be added or altered. web-llm.js names no npm
+// version or upstream commit: its modelVersion, v0_2_87, is the prebuilt model libraries' own.
 var pinnedVendorScripts = map[string]string{
 	"vendor/web-llm.js": "2655840c7eb90cd8b310a3e3394a91fae30d20012fd8274e9291d688e88325b5",
 }

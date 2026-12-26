@@ -96,9 +96,10 @@ SMOKE_CERT_DAYS=14
 SMOKE_TLS_SECONDS=20
 # Gate files: a change to any of them makes CI run selftest (changed-gates). They hold every file
 # a scripts/test/*.sh tests or reads: the deploy scripts, units and Caddyfile, go.mod's toolchain
-# line, the agent's Version line (scripts/build.sh and deploy/deploy.sh read it) and the secret
+# line, the agent's Version line (scripts/build.sh and deploy/deploy.sh read it), the licence texts
+# a build ships with what they cover (LICENSE, web/vendor/ and the fonts, ADR 0067) and the secret
 # fixtures (scripts/test/test_check.sh fails a selftest input this pattern leaves out).
-GATE_FILES_RE='^(check\.sh|test\.sh|\.gitleaks\.toml|\.golangci\.yml|go\.mod|internal/agent/agent\.go)$|^(scripts|\.githooks|\.claude|tools|\.github|deploy|testdata/secrets)/'
+GATE_FILES_RE='^(check\.sh|test\.sh|\.gitleaks\.toml|\.golangci\.yml|go\.mod|internal/agent/agent\.go|LICENSE)$|^(scripts|\.githooks|\.claude|tools|\.github|deploy|testdata/secrets|web/vendor|web/fonts|web/chat/fonts)/'
 COMMIT_TYPES="feat|fix|test|docs|build|ci|deploy|refactor|chore"
 # Outbound network for go test on macOS: loopback only. SANDBOX_ENGINE_DENY adds the
 # local engines' ports, so no test can reach the laptop's Ollama or LM Studio. On

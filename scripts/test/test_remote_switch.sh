@@ -292,7 +292,7 @@ upload() {
 	: >"${j}/SHA256SUMS"
 	for f in ct-gateway-linux-arm64 ct-agent-darwin-arm64 ct-agent-darwin-amd64 ct-agent-linux-arm64 \
 		ct-agent-linux-amd64 ct-agent-windows-amd64.exe ct-agent-windows-arm64.exe ct-exec-darwin-arm64 ct-exec-darwin-amd64 ct-exec-linux-arm64 ct-exec-linux-amd64 \
-		install.sh; do
+		install.sh LICENSE THIRD_PARTY_NOTICES; do
 		if [[ -n "${NO_EXEC:-}" && "${f}" = ct-exec-* ]]; then continue; fi
 		if [[ ! -e "${j}/${f}" ]]; then printf '%s\n' "${f}" >"${j}/${f}"; fi
 		printf '0  %s\n' "${f}" >>"${j}/SHA256SUMS"
@@ -362,7 +362,7 @@ on_host "${h}" "" job 20261211T000003Z-ddddddd deploy ddddddd || true
 live=$(readlink "${h}/opt/ct")
 expect_config "a healthy deploy keeps its new units and Caddyfile" "${h}" "${new_config}" "${live##*/}"
 dl_files=$(find "${live}/dl" -type f -exec basename {} \; 2>/dev/null | LC_ALL=C sort | tr '\n' ' ')
-want_dl="SHA256SUMS ct-agent-darwin-amd64 ct-agent-darwin-arm64 ct-agent-linux-amd64 ct-agent-linux-arm64 ct-agent-windows-amd64.exe ct-agent-windows-arm64.exe ct-exec-darwin-amd64 ct-exec-darwin-arm64 ct-exec-linux-amd64 ct-exec-linux-arm64 install.sh "
+want_dl="LICENSE SHA256SUMS THIRD_PARTY_NOTICES ct-agent-darwin-amd64 ct-agent-darwin-arm64 ct-agent-linux-amd64 ct-agent-linux-arm64 ct-agent-windows-amd64.exe ct-agent-windows-arm64.exe ct-exec-darwin-amd64 ct-exec-darwin-arm64 ct-exec-linux-amd64 ct-exec-linux-arm64 install.sh "
 if [[ "${dl_files}" = "${want_dl}" ]]; then
 	pass "a healthy deploy puts the agent and ct-exec downloads into the release's dl/"
 else

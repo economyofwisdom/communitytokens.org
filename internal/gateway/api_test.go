@@ -838,6 +838,8 @@ func TestDownloads(t *testing.T) {
 	write(filepath.Join(dl, "install.sh"), "#!/bin/sh\nset -eu\n")
 	write(filepath.Join(dl, "ct-agent-darwin-arm64"), "\x7fELF-ish binary")
 	write(filepath.Join(dl, "SHA256SUMS"), "abc  ct-agent-darwin-arm64\n")
+	write(filepath.Join(dl, "LICENSE"), "LICENSE text\n")
+	write(filepath.Join(dl, "THIRD_PARTY_NOTICES"), "THIRD_PARTY_NOTICES text\n")
 	write(filepath.Join(dl, ".hidden"), "hidden")
 	write(filepath.Join(root, "secret.txt"), "the secret")
 	if err := os.Symlink(filepath.Join(root, "secret.txt"), filepath.Join(dl, "link")); err != nil {
@@ -853,6 +855,13 @@ func TestDownloads(t *testing.T) {
 		t.Fatalf("agent %q", r.body)
 	}
 	e.do("GET", "/dl/SHA256SUMS", nil).want(t, 200)
+	// The licence texts scripts/build.sh ships open in a browser as text.
+	for _, name := range []string{"LICENSE", "THIRD_PARTY_NOTICES"} {
+		r := e.do("GET", "/dl/"+name, nil).want(t, 200)
+		if string(r.body) != name+" text\n" || r.hdr.Get("Content-Type") != "text/plain; charset=utf-8" {
+			t.Errorf("%s: %q as %q", name, r.body, r.hdr.Get("Content-Type"))
+		}
+	}
 	for _, p := range []string{"/dl/..%2Fsecret.txt", "/dl/..%2fsecret.txt", "/dl/%2e%2e%2fsecret.txt", "/dl/link",
 		"/dl/sub", "/dl/.hidden", "/dl/missing", "/dl/", "/dl/sub%2f..%2f..%2fsecret.txt"} {
 		r := httptest.NewRequestWithContext(t.Context(), "GET", p, nil)

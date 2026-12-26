@@ -39,6 +39,10 @@ Proposed
 - `web/vendor/LICENSE-loglevel.txt` joins `LICENSE-web-llm.txt`: loglevel is
   bundled inside `web-llm.js`, and its MIT text was missing. The text is the
   `LICENSE-MIT` file of <https://github.com/pimterry/loglevel>.
+- `web/vendor/NOTICE-tvm.txt` holds the `NOTICE` file of
+  <https://github.com/apache/tvm>, whose web runtime is bundled inside
+  `web-llm.js` too. Apache-2.0 asks that it goes with the code. The notices
+  take every `LICENSE-*.txt` and `NOTICE-*.txt` in `web/vendor/`.
 - The notices depend on the commit and the pinned Go toolchain alone: sections
   are sorted and no path of the building computer is printed. The script reads
   the module cache and uses no network.

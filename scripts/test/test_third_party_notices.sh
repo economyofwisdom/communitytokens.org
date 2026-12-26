@@ -58,6 +58,7 @@ put "${m}/two/LICENSE.txt" "licence of two"
 printf 'no newline at the end' >"${m}/two/LICENSE-3RD-PARTY.md"
 put "${web}/vendor/run.js" "script"
 put "${web}/vendor/LICENSE-run.txt" "licence of run.js"
+put "${web}/vendor/NOTICE-part.txt" "notice of a part of run.js"
 put "${web}/fonts/Face-Regular.ttf" "font"
 put "${web}/fonts/OFL-Face.txt" "licence of Face"
 printf 'example.com/two\tv2.0.0\t%s\t%s\n' "${m}/two" "${m}/two" >"${work}/lines"
@@ -67,9 +68,14 @@ printf 'example.com/one\tv1.0.0\t%s\t%s\n' "${m}/one" "${m}/one" >>"${work}/line
 expect "two licensed modules pass" notices "${work}/lines" "${web}"
 cp "${work}/out" "${work}/first"
 for line in "example.com/one v1.0.0" "licence of one" "notice of one" "licence of the deep package" \
-	"example.com/two v2.0.0" "licence of two" "no newline at the end" "licence of run.js" "licence of Face"; do
+	"example.com/two v2.0.0" "licence of two" "no newline at the end" "licence of run.js" \
+	"notice of a part of run.js" "licence of Face"; do
 	expect "the notices hold: ${line}" has "${line}"
 done
+printf 'example.com/one\tv1.0.0\t%s\t%s\n' "${m}/one" "${m}/one/pkg/deep" >"${work}/deep"
+expect "a module linked through a deep package alone passes" notices "${work}/deep" "${web}"
+expect "its own licence comes too" has "licence of one"
+cp "${work}/first" "${work}/out"
 expect "a licence outside the linked packages stays out" lacks "licence of unlinked test data"
 expect "a Go source file named after a licence stays out" lacks "package pkg"
 expect "one text appears once" lines_with 1 -Fcx 'licence of one'

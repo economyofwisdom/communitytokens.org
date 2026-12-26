@@ -334,7 +334,7 @@ sequenceDiagram
     ds->>gh: GET workflow runs for the commit
     gh-->>ds: none queued or in progress
     ds->>ds: dist matches SHA256SUMS, BUILDINFO and the agent version line
-    ds->>sh: SSH with the pinned host key, scp 22 files to a staging folder
+    ds->>sh: SSH with the pinned host key, scp 24 files to a staging folder
     ds->>sh: sudo remote.sh start STAGING REV
     sh->>sh: refuse when the deploy lock is held
     sh->>job: systemd-run ct-deploy-ID, detached from SSH

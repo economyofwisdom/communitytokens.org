@@ -200,7 +200,7 @@ sequenceDiagram
   dep->>dep: refuse while a run is queued or in progress
   dep->>dist: check sixteen files, SHA256SUMS, install.sh, BUILDINFO, agent version
   dep->>host: SSH with the host key pinned in deploy/aws/known_hosts
-  dep->>host: scp 18 files, then sudo remote.sh start
+  dep->>host: scp 24 files, then sudo remote.sh start
   Note over host: a detached job holds the deploy lock and runs setup, release folder, backup, switch, restart and health checks
   alt health check fails
     host-->>dep: job failed, the host switched back to the previous release if there was one

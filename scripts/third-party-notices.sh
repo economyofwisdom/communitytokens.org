@@ -10,7 +10,8 @@
 # package's folder and in each folder above it, up to the module's. Then come the texts of what the
 # gateway embeds: each script WEB/vendor/NAME.js needs vendor/LICENSE-NAME.txt, and each font
 # NAME.ttf or NAME-STYLE.ttf in WEB/fonts/ and WEB/chat/fonts/ needs OFL-NAME.txt beside it. Every
-# other vendor/LICENSE-*.txt is taken too: it covers code bundled inside a vendored script.
+# other vendor/LICENSE-*.txt and vendor/NOTICE-*.txt is taken too: it covers code bundled inside a
+# vendored script.
 #
 # It fails and prints no notices when a linked package has no licence text on that way (a NOTICE or
 # PATENTS file alone is none, and so is an empty file), or when a script or font has none.
@@ -89,7 +90,7 @@ for dir in fonts chat/fonts; do
 	done
 done
 if [[ "${bad}" -ne 0 ]]; then exit 1; fi
-for f in "${web}"/vendor/LICENSE-*.txt "${web}"/fonts/OFL-*.txt "${web}"/chat/fonts/OFL-*.txt; do
+for f in "${web}"/vendor/LICENSE-*.txt "${web}"/vendor/NOTICE-*.txt "${web}"/fonts/OFL-*.txt "${web}"/chat/fonts/OFL-*.txt; do
 	printf '%s\n' "${f#"${web}"/}"
 done >"${work}/embedded"
 

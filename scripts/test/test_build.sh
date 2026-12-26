@@ -140,7 +140,7 @@ expect "it has the Go standard library's licence" notices_have "Go standard libr
 	"Copyright 2009 The Go Authors." "Additional IP Rights Grant (Patents)"
 expect "it has wazero's NOTICE and SQLite's own licence file" notices_have "--- NOTICE ---" "--- LICENSE-SQLITE ---"
 expect "it has the vendored scripts and fonts the gateway embeds" notices_have "web/vendor/LICENSE-web-llm.txt" \
-	"web/vendor/LICENSE-loglevel.txt" "web/fonts/OFL-PixelifySans.txt" "web/fonts/OFL-VT323.txt"
+	"web/vendor/LICENSE-loglevel.txt" "web/vendor/NOTICE-tvm.txt" "Apache TVM" "web/fonts/OFL-PixelifySans.txt" "web/fonts/OFL-VT323.txt"
 
 sums_verify() { (cd "$1" && shasum -a 256 -c SHA256SUMS >/dev/null); }
 expect "SHA256SUMS verifies" sums_verify "${a}"

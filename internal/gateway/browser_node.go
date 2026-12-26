@@ -283,6 +283,18 @@ func (n *browserNode) fail(c *browserCall, err error) {
 	}
 }
 
+// expire ends c at its time limit, with any of the answer that still waits for its caller, so a slow
+// caller holds the slot no longer. A call that has failed already keeps its reason.
+func (n *browserNode) expire(c *browserCall) {
+	n.callMu.Lock()
+	defer n.callMu.Unlock()
+	if c.err == nil {
+		c.err = errTabTimeout
+	}
+	c.events = nil
+	c.poke()
+}
+
 // failActive ends the call on a tab that is going away, if there is one, and frees the slot.
 func (n *browserNode) failActive(msg string) {
 	n.callMu.Lock()
@@ -612,6 +624,7 @@ func (g *Gateway) serveBrowserAgent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	defer func() {
+		_ = ws.CloseNow() // first, so a call that takes the slot after failActive fails at its write
 		node.failActive("browser tab disconnected")
 		g.browserNodes.mu.Lock()
 		if cur := g.browserNodes.nodes[node.id]; cur == node {
@@ -884,7 +897,7 @@ func (g *Gateway) serveBrowserNodeChat(w http.ResponseWriter, r *http.Request, n
 
 	ctx := r.Context()
 	started := g.now()
-	stopTimer := g.hub.AfterFunc(browserCallTimeout, func() { node.fail(call, errTabTimeout) })
+	stopTimer := g.hub.AfterFunc(browserCallTimeout, func() { node.expire(call) })
 	defer stopTimer()
 
 	var firstTokenAt time.Time

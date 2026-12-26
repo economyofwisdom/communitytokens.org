@@ -35,7 +35,6 @@ const (
 	browserReadLimit         = 1 << 20
 	browserMaxTokensCap      = 1024
 	browserMaxReportedTokens = 16_384
-	browserPingEvery         = 25 * time.Second
 	browserMaxChatBody       = 256 << 10
 	browserMaxTextField      = 64
 	browserMaxEngineText     = 64
@@ -634,29 +633,19 @@ func (g *Gateway) serveBrowserAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	pingDone := make(chan struct{})
-	go func() {
-		defer close(pingDone)
-		t := time.NewTicker(browserPingEvery)
-		defer t.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-t.C:
-				pctx, pcancel := context.WithTimeout(ctx, 5*time.Second)
-				err := node.sendJSON(pctx, map[string]any{"type": "ping"})
-				pcancel()
-				if err != nil {
-					cancel()
-					return
-				}
-			}
-		}
-	}()
+	// The hub's heartbeat: a ping every PingEvery, and the end of a tab silent for OfflineAfter. A
+	// call checks the tab's key and vouch itself.
+	var beat sync.WaitGroup
+	node.conn.open(g.now())
+	node.conn.startHeartbeat(&beat, g.hub.pulse(), func() string { return "" }, func() error {
+		pctx, pcancel := context.WithTimeout(ctx, 5*time.Second)
+		defer pcancel()
+		return node.sendJSON(pctx, map[string]any{"type": "ping"}) // a failed write closes the websocket
+	})
 	defer func() {
 		cancel()
-		<-pingDone
+		close(node.conn.done)
+		beat.Wait()
 	}()
 
 	for {
@@ -664,6 +653,7 @@ func (g *Gateway) serveBrowserAgent(w http.ResponseWriter, r *http.Request) {
 		if err := wsjson.Read(ctx, ws, &ev); err != nil {
 			return
 		}
+		node.conn.touch(g.now())
 		switch ev.Type {
 		case "pong", "ping":
 		case "chunk", "done", "error":

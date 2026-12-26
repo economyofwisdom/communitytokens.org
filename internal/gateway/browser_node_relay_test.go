@@ -355,3 +355,33 @@ func TestBrowserNodeSlotWaitsForTheTab(t *testing.T) {
 		})
 	}
 }
+
+// TestBrowserNodeSilentTabIsDropped: a tab with nothing heard from it for the hub's OfflineAfter is
+// disconnected, as a box is, and one that answers the pings stays.
+func TestBrowserNodeSilentTabIsDropped(t *testing.T) {
+	for _, pongs := range []bool{false, true} {
+		t.Run("pongs="+strconv.FormatBool(pongs), func(t *testing.T) {
+			fc := newFakeClock()
+			e := newGatewayEnv(t, fc)
+			tab := shareTab(t, e, e.enroll("sev", testCard("sev-mac"), "").ownerKey, pongs)
+			for range e.hub.OfflineAfter / e.hub.PingEvery {
+				waitFor(t, "the pong and the next timer", func() bool {
+					e.gw.browserNodes.mu.Lock()
+					defer e.gw.browserNodes.mu.Unlock()
+					heard := e.gw.browserNodes.nodes[tab.id].conn.lastSeen().Equal(fc.Now())
+					return fc.dueIn(e.hub.PingEvery) && (heard || !pongs)
+				})
+				fc.Advance(e.hub.PingEvery)
+			}
+			if pongs {
+				tab.taken()
+				if n := len(e.gw.listBrowserNodeViews()); n != 1 {
+					t.Errorf("%d tabs online, want the one that answers pings", n)
+				}
+				return
+			}
+			waitClosed(t, "the silent tab's socket to close", tab.gone)
+			waitFor(t, "the silent tab to go offline", func() bool { return len(e.gw.listBrowserNodeViews()) == 0 })
+		})
+	}
+}

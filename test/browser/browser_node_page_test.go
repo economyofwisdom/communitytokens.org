@@ -110,6 +110,44 @@ func TestBrowserNodeStopsACancelledAnswer(t *testing.T) {
 	}
 }
 
+// TestBrowserNodeListensWhileItReadsAPrompt: the CPU engine lets the page take the gateway's frames
+// while it reads a long prompt, so a cancel stops it there and a ping gets its pong.
+func TestBrowserNodeListensWhileItReadsAPrompt(t *testing.T) {
+	p := openNodePage(t, "tab-prompt")
+	defer p.finish(p.s)
+	p.pickFiles(tinyLlama())
+	p.load("local-bin-wasm")
+	p.typeInto("#bn-share-key", p.ownerKey)
+	tabID := p.share()
+	// The tiny model calls Math.cos twice for each token, so each token takes 100 ms.
+	p.js("slow the CPU engine", `(() => {
+		const cos = Math.cos;
+		window.cosCalls = 0;
+		Math.cos = (x) => {
+			window.cosCalls++;
+			for (const end = performance.now() + 50; performance.now() < end;);
+			return cos(x);
+		};
+	})()`)
+	const letters = 50
+	ctx, leave := context.WithTimeout(t.Context(), time.Second)
+	defer leave()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.s.origin+"/api/browser-nodes/"+tabID+"/v1/chat/completions",
+		strings.NewReader(strings.Replace(chatHi, "hi", strings.Repeat("b", letters), 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+p.ownerKey)
+	if resp, err := http.DefaultClient.Do(req); err == nil {
+		_ = resp.Body.Close()
+		t.Fatalf("the call ended with status %d before its caller left", resp.StatusCode)
+	}
+	p.contains("#bn-log", "Served call: stopped before its end")
+	if read := eval[int](p.tab, "the tokens read", `window.cosCalls / 2`); read >= letters {
+		t.Errorf("the engine read %d tokens before it stopped, want fewer than the prompt's %d", read, letters)
+	}
+}
+
 // TestBrowserNodeSharesAgainAfterStop: Share this tab works again after Stop sharing.
 func TestBrowserNodeSharesAgainAfterStop(t *testing.T) {
 	p := openNodePage(t, "tab-again")

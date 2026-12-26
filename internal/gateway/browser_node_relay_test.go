@@ -241,6 +241,51 @@ func TestBrowserNodeAnswerPastTheBufferFails(t *testing.T) {
 	}
 }
 
+// slowWriter is a caller who takes delay of the fake clock to read each write.
+type slowWriter struct {
+	*pausedWriter
+	clock *fakeClock
+	delay time.Duration
+}
+
+func (s *slowWriter) Write(b []byte) (int, error) {
+	n, err := s.pausedWriter.Write(b)
+	s.clock.Advance(s.delay)
+	return n, err
+}
+
+// TestBrowserNodeTimeLimitHoldsForASlowCaller: a call ends at browserCallTimeout with part of the
+// answer still waiting for its caller, so a slow caller keeps the tab's slot no longer than that and
+// one write, whether or not the tab has finished.
+func TestBrowserNodeTimeLimitHoldsForASlowCaller(t *testing.T) {
+	for _, finished := range []bool{true, false} {
+		t.Run("finished="+strconv.FormatBool(finished), func(t *testing.T) {
+			e, tab, key := relayEnv(t)
+			w := &slowWriter{newPausedWriter(), e.clock, 20 * time.Second}
+			call := callTab(e, tab, key, w, tabBody(true))
+			id := tab.next("req").ReqID
+			for range 20 {
+				tab.send(chunkFrame(id, "word "))
+			}
+			if finished {
+				tab.send(doneFrame(id))
+			}
+			tab.taken()
+			close(w.resume)
+			waitClosed(t, "the end of the call", call.ended)
+			if want := `data: {"error":{"message":"browser node timed out"}}` + "\n\n"; !strings.HasSuffix(w.Body.String(), want) {
+				t.Errorf("the stream ended %q, want %q", w.Body.String()[max(0, w.Body.Len()-80):], want)
+			}
+			if row := tabRows(t, e, tab, 1)[0]; row.Status != http.StatusGatewayTimeout || row.DurationMS > 120_000 {
+				t.Errorf("ledger status %d after %d ms, want 504 within 120000", row.Status, row.DurationMS)
+			}
+			if !finished {
+				tab.next("cancel")
+			}
+		})
+	}
+}
+
 // TestBrowserNodeFailedCallsSayWhy: a tab's call that fails ends as a box's does. Before the
 // answer begins the caller gets the error's status; after, the stream's last event is the error.
 // The ledger has one row with the status, and no count.
@@ -477,5 +522,37 @@ func TestBrowserNodeBatchFirstToken(t *testing.T) {
 	}
 	if b := rows[1]; b.TTFTMS != nil || b.DurationMS != 3000 {
 		t.Errorf("words at the end alone: ledger row %+v, want no ttft_ms and duration_ms 3000", b)
+	}
+}
+
+// TestBrowserNodeGoneTabTakesNoCall: a call that picked a tab before it went away, and reaches it
+// after, gets its 503 at once.
+func TestBrowserNodeGoneTabTakesNoCall(t *testing.T) {
+	e, tab, key := relayEnv(t)
+	e.gw.browserNodes.mu.Lock()
+	node := e.gw.browserNodes.nodes[tab.id]
+	e.gw.browserNodes.mu.Unlock()
+	callerKey, err := e.st.KeyByHash(t.Context(), hashSecret(key))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	first := callTab(e, tab, key, httptest.NewRecorder(), tabBody(true))
+	tab.next("req")
+	e.gw.browserNodes.mu.Lock() // the tab's handler stops here, past the end of its call
+	unlock := sync.OnceFunc(e.gw.browserNodes.mu.Unlock)
+	defer unlock()
+	_ = tab.ws.CloseNow()
+	waitClosed(t, "the first call's end", first.ended)
+
+	w, ended := httptest.NewRecorder(), make(chan struct{})
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", nil)
+	go func() {
+		defer close(ended)
+		e.gw.serveBrowserNodeChat(w, r, node, callerKey, nil, []byte(tabBody(true)))
+	}()
+	waitClosed(t, "the late call's end", ended)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Errorf("the late call got %d %s, want 503", w.Code, w.Body)
 	}
 }

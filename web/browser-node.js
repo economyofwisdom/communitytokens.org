@@ -540,6 +540,7 @@ document.addEventListener("DOMContentLoaded", () => {
           if (piece && onToken) onToken(piece);
         };
         let generated = 0;
+        let paused = performance.now();
         for (let pos = 0; pos < steps && !signal.aborted; pos++) {
           forward(token, pos);
           const next = pos < promptTokens.length - 1 ? promptTokens[pos + 1] : sample(temp === undefined ? 0.7 : temp);
@@ -550,6 +551,9 @@ document.addEventListener("DOMContentLoaded", () => {
             if (generated % 4 === 0) {
               await new Promise((r) => setTimeout(r, 0));
             }
+          } else if (performance.now() - paused > 500) { // a long prompt: let the page answer a ping or take a cancel
+            await new Promise((r) => setTimeout(r, 0));
+            paused = performance.now();
           }
           token = next;
         }

@@ -3,9 +3,12 @@ package browser
 import (
 	"bufio"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"io"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -169,5 +172,76 @@ func TestBrowserNodeStopsSharingToLoad(t *testing.T) {
 	p.waitPool("no tab", func(tabs []poolTab) bool { return len(tabs) == 0 })
 	if !eval[bool](p.tab, "the buttons", `["bn-share-start", "bn-test-run"].every((id) => document.getElementById(id).disabled)`) {
 		t.Error("Share this tab or Run locally is enabled with no model loaded")
+	}
+}
+
+// byteLlama is a llama2.c model, with its tokenizer, that answers with the two UTF-8 bytes of é, a
+// token each, in turn at temperature 0 until the call's cap.
+func byteLlama() (weights, tokenizer []byte) {
+	const dim, hidden, layers, heads, vocab, seq = 4, 4, 1, 1, 300, 64
+	const lead, tail = 10, 11 // the tokens <0xC3> and <0xA9>
+	put := func(vs ...float32) {
+		for _, v := range vs {
+			weights = binary.LittleEndian.AppendUint32(weights, math.Float32bits(v))
+		}
+	}
+	for _, n := range []int32{dim, hidden, layers, heads, heads, -vocab, seq} { // below 0: an output matrix of its own
+		weights = binary.LittleEndian.AppendUint32(weights, uint32(n)) //nolint:gosec // G115: the header holds the number's bits
+	}
+	for i := range vocab { // each token's vector: one for lead, one for tail, one for the rest
+		switch i {
+		case lead:
+			put(1, 0, 0, 0)
+		case tail:
+			put(0, 1, 0, 0)
+		default:
+			put(0, 0, 1, 0)
+		}
+	}
+	put(make([]float32, 2*dim+4*dim*dim+3*dim*hidden)...) // the layer adds nothing
+	put(1, 1, 1, 1)                                       // the last norm keeps the vector's direction
+	put(make([]float32, seq*dim)...)
+	for i := range vocab { // tail follows lead, and lead follows anything else
+		switch i {
+		case lead:
+			put(0, 1, 1, 0)
+		case tail:
+			put(1, 0, 0, 0)
+		default:
+			put(0, 0, 0, 0)
+		}
+	}
+	tokenizer = binary.LittleEndian.AppendUint32(nil, 8)
+	for i := range vocab {
+		piece := "<t" + strconv.Itoa(i) + ">"
+		switch i {
+		case lead:
+			piece = "<0xC3>"
+		case tail:
+			piece = "<0xA9>"
+		}
+		tokenizer = binary.LittleEndian.AppendUint32(tokenizer, math.Float32bits(0))
+		tokenizer = binary.LittleEndian.AppendUint32(tokenizer, uint32(len(piece))) //nolint:gosec // G115: a piece is at most six bytes
+		tokenizer = append(tokenizer, piece...)
+	}
+	return weights, tokenizer
+}
+
+// TestBrowserNodeDecodesUTF8: the CPU engine joins a character's bytes when they come as separate
+// tokens. A character the cap cuts short shows as one replacement mark.
+func TestBrowserNodeDecodesUTF8(t *testing.T) {
+	p := openNodePage(t, "tab-utf8")
+	defer p.finish(p.s)
+	p.pickFiles(byteLlama())
+	p.load("local-bin-wasm")
+	p.typeInto("#bn-share-key", p.ownerKey)
+	tabID := p.share()
+	for _, tc := range []struct {
+		maxTokens int // the engine writes one token more
+		want      string
+	}{{5, "ééé"}, {4, "éé\uFFFD"}} {
+		if got := p.answer(tabID, strings.Replace(chatHi, "{", `{"max_tokens":`+strconv.Itoa(tc.maxTokens)+`,`, 1)); got != tc.want {
+			t.Errorf("max_tokens %d: the answer is %q, want %q", tc.maxTokens, got, tc.want)
+		}
 	}
 }

@@ -335,6 +335,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     const tView = new DataView(tokBuf);
     const decoder = new TextDecoder("utf-8");
+    const encoder = new TextEncoder();
     let toff = 4;
     const vocab = new Array(vocabSize);
     const scores = new Float32Array(vocabSize);
@@ -358,7 +359,7 @@ document.addEventListener("DOMContentLoaded", () => {
         if (id !== undefined) {
           tokens.push(id);
         } else {
-          const bytes = new TextEncoder().encode(ch);
+          const bytes = encoder.encode(ch);
           for (const b of bytes) tokens.push(b + 3);
         }
       }
@@ -382,12 +383,12 @@ document.addEventListener("DOMContentLoaded", () => {
       return tokens;
     }
 
-    function decodeToken(prev, tok) {
+    // tokenBytes is a token's text in UTF-8. A byte token holds one byte, often a part of a character.
+    function tokenBytes(prev, tok) {
       let piece = vocab[tok] || "";
       if (prev === 1 && piece.startsWith(" ")) piece = piece.slice(1);
       const m = /^<0x([0-9A-Fa-f]{2})>$/.exec(piece);
-      if (m) return String.fromCharCode(parseInt(m[1], 16));
-      return piece;
+      return m ? Uint8Array.of(parseInt(m[1], 16)) : encoder.encode(piece);
     }
 
     const maxRow = Math.max(dim, hiddenDim);
@@ -532,23 +533,27 @@ document.addEventListener("DOMContentLoaded", () => {
         const promptTokens = encode(prompt);
         const steps = Math.min(seqLen - 1, promptTokens.length + Math.max(1, Math.min(maxTokens || 96, 160)));
         let token = promptTokens[0];
+        const utf8 = new TextDecoder("utf-8"); // holds a character's bytes until its last one comes
         let outText = "";
+        const write = (piece) => {
+          outText += piece;
+          if (piece && onToken) onToken(piece);
+        };
         let generated = 0;
         for (let pos = 0; pos < steps && !signal.aborted; pos++) {
           forward(token, pos);
           const next = pos < promptTokens.length - 1 ? promptTokens[pos + 1] : sample(temp === undefined ? 0.7 : temp);
           if (pos >= promptTokens.length - 1) {
             if (next === 1 || next === 2) break;
-            const piece = decodeToken(token, next);
-            outText += piece;
+            write(utf8.decode(tokenBytes(token, next), { stream: true }));
             generated++;
-            if (onToken) onToken(piece);
             if (generated % 4 === 0) {
               await new Promise((r) => setTimeout(r, 0));
             }
           }
           token = next;
         }
+        write(utf8.decode()); // a character cut short shows as a replacement mark
         return { content: outText, promptTokens: promptTokens.length, completionTokens: generated };
       },
     };

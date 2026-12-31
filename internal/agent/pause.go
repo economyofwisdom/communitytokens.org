@@ -70,7 +70,7 @@ func Resume(_ context.Context, env Env) error {
 	if !wasPaused {
 		return nil
 	}
-	return env.printTaker(".", "start it with ct-agent run.")
+	return env.printTaker(".", "start it with: "+env.command("run"))
 }
 
 // pauseConfig reads the configuration that Pause and Resume change.
@@ -90,6 +90,15 @@ func (e Env) pauseConfig() (Env, Config, error) {
 	return e, cfg, nil
 }
 
+// keepPause gives c, which is about to be saved, the pause that the file holds now. Enroll waits minutes
+// for Confirm and configure waits for the engine and the producer's choice, and ct-agent pause or resume
+// may have written it since they read the file. When the file does not read, c keeps what it holds.
+func (e Env) keepPause(c *Config) {
+	if now, err := LoadConfig(e.ConfigPath); err == nil {
+		c.Paused = now.Paused
+	}
+}
+
 func (e Env) savePause(c Config) error {
 	if err := SaveConfig(e.ConfigPath, c); err != nil {
 		return fmt.Errorf("saving %s: %w", e.ConfigPath, err)
@@ -103,7 +112,7 @@ func (e Env) printTaker(does, none string) error {
 	held, running, err := lockHolder(e.ConfigPath + ".lock")
 	switch {
 	case err != nil:
-		return fmt.Errorf("the change is saved, and whether ct-agent runs could not be read from %s.lock: %w", e.ConfigPath, err)
+		return fmt.Errorf("could not read from %s.lock whether ct-agent runs: %w", e.ConfigPath, err)
 	case !running:
 		e.printf("ct-agent is not running for %s: %s\n", e.ConfigPath, none)
 	case held.pid > 0:
@@ -114,9 +123,10 @@ func (e Env) printTaker(does, none string) error {
 	return nil
 }
 
-// command is one ct-agent command for this configuration, as a line names it.
+// command is one ct-agent command for this configuration, as a producer can paste it: it names this
+// program by its own path, since the installer puts no ct-agent on PATH.
 func (e Env) command(verb string) string {
-	return agentCommand(runtime.GOOS, "ct-agent", verb, configArg(e))
+	return agentCommand(runtime.GOOS, agentPath(), verb, configArg(e))
 }
 
 // pausedLine says that ct-agent pause holds the box, and how to end that.

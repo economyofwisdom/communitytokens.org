@@ -77,7 +77,7 @@ flowchart LR
   runloop --> hwdetect
   enroll -->|"reads, saves"| store
   status -->|"reads"| store
-  cli -->|"pause, resume:<br/>change one field"| store
+  cli -->|"pause, resume:<br/>write one setting"| store
   runloop -->|"reads; looks every 2 s<br/>whether it was written"| store
   runloop -->|"takes"| lock
   enroll -->|"redeem, token polls"| apiclient
@@ -292,7 +292,7 @@ A `ct-agent configure` from before 0.1.39 drops `online` when it saves, so going
 
 ### Pausing by hand
 
-`ct-agent pause` sets `paused` in `config.json`, and `ct-agent resume` clears it (`internal/agent/pause.go`; ADR 0107). They change that field alone and reach no engine or network. Each reads the lock file and says whether an agent runs that takes the change up, which `follow` does within about 2 s. The pause holds over a restart and a new enrollment. `status` prints it.
+`ct-agent pause` sets `paused` in `config.json`, and `ct-agent resume` clears it (`internal/agent/pause.go`; ADR 0107). They reach no engine or network. They write the whole file again, which keeps every setting this version knows and drops a field it does not. `enroll` and `configure` read `paused` again right before they save, so a pause or resume made while they wait is kept. Each reads the lock file and says whether an agent runs that takes the change up, which `follow` does within about 2 s. The pause holds over a restart and a new enrollment. `status` prints it.
 
 The box serves when neither its hours nor a pause by hand holds it. A pause by hand works as the end of the hours does, with these differences:
 
@@ -300,7 +300,7 @@ The box serves when neither its hours nor a pause by hand holds it. A pause by h
 - Calls in flight get no limit from the pause. When the sharing hours end meanwhile, their 2 minutes start then.
 - A new call gets 503 `box is paused by its owner` with `Retry-After: 30`. The owner's calls are refused too.
 
-`resume` outside the hours leaves the box paused by them: the agent sends `avail` with the reason `schedule` and the time they begin. An agent that starts on a paused box says so in its first `hello`, and prints `paused by ct-agent pause; resume with: ct-agent resume` once connected. A `ct-agent configure` from before 0.1.40 drops `paused` when it saves.
+`resume` outside the hours leaves the box paused by them: the agent sends `avail` with the reason `schedule` and the time they begin. An agent that starts on a paused box says so in its first `hello`, and prints `paused by ct-agent pause; resume with:` and the command, with the program's own path, once connected. A `ct-agent configure` from before 0.1.40 drops `paused` when it saves.
 
 ### Reporting the loaded models
 

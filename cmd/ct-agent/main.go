@@ -58,7 +58,8 @@ Usage:
   ct-agent status                                      show the box, the engine and whether the box is online
   ct-agent pause                                       take no new calls until ct-agent resume: a running ct-agent
                                                        stays connected, finishes the calls in flight and has
-                                                       Ollama unload its models; the pause outlasts a restart
+                                                       Ollama unload the models that ct-agent had it keep;
+                                                       the pause outlasts a restart
   ct-agent resume                                      end the pause; closed sharing hours still hold the box
   ct-agent stop                                        stop a running ct-agent for this configuration
   ct-agent service <install|remove>                    write or remove an opt-in launchd or systemd user unit

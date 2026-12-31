@@ -88,16 +88,21 @@ func (h lockHeld) restartText(env Env, box, server string, supervised bool) stri
 // run whether a terminal or the service started it, then the installed service or run. A plain run
 // may have no box token when a supervisor passes it, so then that program does the second step.
 func restartSteps(env Env, supervised bool) string {
-	exe, err := os.Executable()
-	if err != nil {
-		exe = "ct-agent"
-	}
-	config := configArg(env)
+	exe, config := agentPath(), configArg(env)
 	if supervised {
 		return "  " + agentCommand(runtime.GOOS, exe, "stop", config) +
 			"\nThen start ct-agent run again from the program that supervises it, which passes the box token with " + supervisorFlags + "."
 	}
 	return restartCommands(runtime.GOOS, exe, config, serviceRestart(env))
+}
+
+// agentPath is this program's own path, or its bare name when the system gives none.
+func agentPath() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return "ct-agent"
+	}
+	return exe
 }
 
 // configArg is what --config takes for env's configuration, "" for the default one.

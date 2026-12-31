@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 
 	"github.com/past5/communitytokens.org/internal/agent/event"
@@ -191,11 +190,7 @@ func startStep(env Env, supervised bool) string {
 	if service := serviceRestart(env); service != "" {
 		return service
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		exe = "ct-agent"
-	}
-	return agentCommand(runtime.GOOS, exe, "run", configArg(env))
+	return env.command("run")
 }
 
 // readAnswer reads one line of the terminal, trimmed. It returns when ctx ends, as Ctrl-C ends it.

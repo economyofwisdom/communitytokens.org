@@ -27,7 +27,7 @@ Move-Item -Force "$dir\$file.download" "$dir\ct-agent.exe"
 
 To serve again later, run `~\.communitytokens\bin\ct-agent.exe run`. Ctrl-C stops it at once, and Ctrl-Break lets the calls in flight finish first. An app that supervises `ct-agent` on Windows passes inherited handle values to `--token-fd` and `--engine-key-fd`, and drains it with Ctrl-Break; [docs/architecture/3-components-agent.md](architecture/3-components-agent.md#on-windows) has the details.
 
-To share only at some hours, run `~\.communitytokens\bin\ct-agent.exe configure --online "Mo-Fr 18:00-08:00; Sa,Su 00:00-24:00"`. Outside them the box stays connected and takes no calls. An open agent follows the new hours within 30 seconds (restart one that started before version 0.1.39), and `--online 24/7` clears them. The hours run on this PC's clock. After a change of its time zone, stop the agent and run it again.
+To share only at some hours, run `~\.communitytokens\bin\ct-agent.exe configure --online "Mo-Fr 18:00-08:00; Sa,Su 00:00-24:00"`. Outside them the box stays connected and takes no calls. An open agent follows the new hours within 5 seconds, or 30 if it started before version 0.1.40 (restart one that started before version 0.1.39), and `--online 24/7` clears them. The hours run on this PC's clock. After a change of its time zone, stop the agent and run it again.
 
 For a break, run `~\.communitytokens\bin\ct-agent.exe pause`. The box stays connected and takes no calls until you run `~\.communitytokens\bin\ct-agent.exe resume`. A restart leaves it paused ([ADR 0107](adr/0107-an-owner-pauses-stops-and-keeps-the-agent-running.md)).
 

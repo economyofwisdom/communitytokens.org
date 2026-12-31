@@ -14,9 +14,9 @@ import (
 
 // The box's state (#229, ADR 0026): an agent tells the gateway with an avail frame when it stops
 // taking new calls while its connection stays open, for its sharing hours, for ct-agent pause or for a
-// drain, and when it takes them again. One goroutine per connection, follow, decides and sends the state. Calls are
-// refused only after a pause is out, so the gateway hears why before the first refusal, and they are
-// taken again before a resume is.
+// drain, and when it takes them again. One goroutine per connection, follow, decides and sends the
+// state. Calls are refused only after a pause is out, so the gateway hears why before the first refusal,
+// and they are taken again before a resume is.
 
 const (
 	// openRetryAfter is the Retry-After on a call refused during a drain or a pause by hand, whose end

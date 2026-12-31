@@ -343,7 +343,7 @@ func (e *Enrolled) Text() string {
 
 func (e *Configured) Text() string {
 	if e.HoursAlone {
-		return "Updated " + e.Config + ".\nA running ct-agent follows the new hours within 30 seconds. Restart one that started before version 0.1.39."
+		return "Updated " + e.Config + ".\nA running ct-agent follows the new hours within 5 seconds, or 30 if it started before version 0.1.40. Restart one that started before version 0.1.39."
 	}
 	return "Updated " + e.Config + ".\nStart or restart ct-agent run to publish the updated card."
 }

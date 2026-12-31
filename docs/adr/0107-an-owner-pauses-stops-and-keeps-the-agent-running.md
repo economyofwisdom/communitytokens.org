@@ -30,11 +30,14 @@ process id of the run.
 | Run without a terminal | `ct-agent service install`, `service remove` | Writes or deletes a launchd agent or a systemd user unit that runs `ct-agent run` at login, and prints the command that loads or ends it. |
 
 **The pause is a setting.** `ct-agent pause` saves `"paused": true` in
-`config.json`, and `resume` clears it. Both change that one field and need no
-engine, network or running agent. The pause therefore outlasts a restart, an
-update, a login and a new enrollment, until `resume`. A run that starts paused
-connects, says so in its first hello and prints how to resume. `status` shows
-the pause.
+`config.json`, and `resume` clears it. Both need no engine, network or running
+agent. They read the file and write all of it again, as `configure` does. Every
+setting this version knows keeps its value, and a field it does not know is
+dropped. `enroll` and `configure` read the pause again right before they save,
+so a `pause` or `resume` made while they wait is kept. The pause therefore
+outlasts a restart, an update, a login and a new enrollment, until `resume`. A
+run that starts paused connects, says so in its first hello and prints how to
+resume. `status` shows the pause.
 
 **A running agent looks at the file's time and size every 2 seconds.** It reads
 the file when either changed, and every 30 seconds in any case. New sharing

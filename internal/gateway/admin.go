@@ -38,6 +38,8 @@ const AdminUsage = `usage: ct-gateway admin [--db PATH] COMMAND
                            for another key, the boxes that left included; with BOX, from that box on
   pause-keys on|off        pause or resume consumer key issuance
   key-rate N               allow N consumer keys an hour from one address (default 5)
+  key-subnet-rate N        allow N consumer keys an hour from one /24 IPv4 network (default 20), and never fewer than key-rate, which counts an IPv6 /64 as one address
+  key-ceiling N            allow N new consumer keys an hour across the gateway (default 500)
   max-tokens N             cap each answer at N tokens, 1 to 32768 (default 4096)
   thinking-tokens N|off    allow N tokens to a call that thinks, 1 to 32768 (default: by each box's speed and context); off raises no limit
   rate-limit PER_MIN PER_DAY  allow PER_MIN calls/min (1 to 10000) and PER_DAY calls/day (PER_MIN to 1000000) per key (default 120/2000)
@@ -359,6 +361,25 @@ func runAdmin(ctx context.Context, st *store.Store, args []string, out io.Writer
 			return err
 		}
 		return done("%d keys an hour from one address\n", n)
+	case "key-subnet-rate", "key-ceiling":
+		a, err := arg()
+		if err != nil {
+			return err
+		}
+		n, err := strconv.Atoi(a)
+		if err != nil || n < 1 {
+			return fmt.Errorf("%s takes a whole number of keys, 1 or more (pause-keys on stops issuance)\n%s", cmd, AdminUsage)
+		}
+		if cmd == "key-ceiling" {
+			if err := st.SetSetting(ctx, settingKeyCeiling, strconv.Itoa(n)); err != nil {
+				return err
+			}
+			return done("%d new consumer keys an hour across the gateway\n", n)
+		}
+		if err := st.SetSetting(ctx, settingKeySubnetRate, strconv.Itoa(n)); err != nil {
+			return err
+		}
+		return done("%d keys an hour from one /24 network\n", n)
 	case "max-tokens":
 		a, err := arg()
 		if err != nil {

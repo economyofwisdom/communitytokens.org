@@ -24,7 +24,7 @@ flowchart LR
   subgraph laptop["Producer's computer, macOS, Linux or Windows"]
     subgraph agent["ct-agent, one Go binary"]
       subgraph cmds["Commands"]
-        cli["CLI commands<br/>gateways, enroll, run,<br/>status, version, help"]
+        cli["CLI commands<br/>gateways, enroll, run,<br/>status, pause, resume,<br/>version, help"]
         gateways["Gateways<br/>reads and checks the<br/>hub's list, times each"]
         enroll["Enroll<br/>trades the code<br/>for a box token"]
         status["Status<br/>box, engine and<br/>box status"]
@@ -77,7 +77,8 @@ flowchart LR
   runloop --> hwdetect
   enroll -->|"reads, saves"| store
   status -->|"reads"| store
-  runloop -->|"reads"| store
+  cli -->|"pause, resume:<br/>change one field"| store
+  runloop -->|"reads; looks every 2 s<br/>whether it was written"| store
   runloop -->|"takes"| lock
   enroll -->|"redeem, token polls"| apiclient
   status -->|"box status"| apiclient
@@ -279,7 +280,7 @@ While connected, the agent refreshes the preloaded model, also when no call come
 
 A producer sets weekly hours with `--online`, such as `"Mo-Fr 18:00-08:00; Sa,Su 00:00-24:00"`, on the computer's own clock (ADR 0026). `config.json` holds them as `online`. A box without hours serves whenever `run` does. `status` prints the hours, whether the box serves now and when that changes.
 
-While connected, one goroutine (`follow`, `internal/agent/avail.go`) looks at the hours at each change and at least every 30 s. Each look reads `config.json` and the computer's time zone again, so an edit, a sleep past a change and a trip to another zone all count within 30 s. A file that does not read leaves the hours as they are, and one line names the fault.
+While connected, one goroutine (`follow`, `internal/agent/avail.go`) looks at the hours at each change and at least every 30 s. Each look reads `config.json` and the computer's time zone again, so a sleep past a change and a trip to another zone count within 30 s. In between, it compares the file's time and size every 2 s (`editedEvery`) and looks at once when either changed, so an edit counts within about 2 s. A file that does not read leaves the hours as they are, and one line names the fault.
 
 - **The hours end.** The agent sends `avail` with `paused`, then answers new calls with 503 `box is outside its sharing hours` and `Retry-After`. Reads of a video job the box took still pass. Calls in flight get 2 minutes (`PauseGrace`); then the agent ends them with an `error` frame whose reason is `schedule`. Once the last has ended, it asks Ollama to unload each model it sent a keep-alive for in the last keep-alive and a half, and leaves any other. While paused it refreshes and preloads none.
 - **The hours begin.** The agent takes calls, sends `avail` with `serving`, and preloads again when Ollama has no model loaded.
@@ -288,6 +289,18 @@ While connected, one goroutine (`follow`, `internal/agent/avail.go`) looks at th
 The websocket stays open throughout. The public card keeps the hours while the box is offline.
 
 A `ct-agent configure` from before 0.1.39 drops `online` when it saves, so going back a version opens the box all day. On Windows, and where `/etc/localtime` is a copied file, the agent sees a new time zone only after a restart.
+
+### Pausing by hand
+
+`ct-agent pause` sets `paused` in `config.json`, and `ct-agent resume` clears it (`internal/agent/pause.go`; ADR 0107). They change that field alone and reach no engine or network. Each reads the lock file and says whether an agent runs that takes the change up, which `follow` does within about 2 s. The pause holds over a restart and a new enrollment. `status` prints it.
+
+The box serves when neither its hours nor a pause by hand holds it. A pause by hand works as the end of the hours does, with these differences:
+
+- `avail` carries the reason `manual` and no `until`, so the card says paused with no time of return.
+- Calls in flight get no limit from the pause. When the sharing hours end meanwhile, their 2 minutes start then.
+- A new call gets 503 `box is paused by its owner` with `Retry-After: 30`. The owner's calls are refused too.
+
+`resume` outside the hours leaves the box paused by them: the agent sends `avail` with the reason `schedule` and the time they begin. An agent that starts on a paused box says so in its first `hello`, and prints `paused by ct-agent pause; resume with: ct-agent resume` once connected. A `ct-agent configure` from before 0.1.40 drops `paused` when it saves.
 
 ### Reporting the loaded models
 
@@ -362,7 +375,7 @@ One frame per WebSocket text message, as JSON; every key except `t` is left out 
 | `cancel` | gateway to agent | `id` | `internal/agent/agent.go:1454-1460` |
 | `ping` | both ways | `t` | `internal/agent/agent.go:1404`, `:1428` |
 | `pong` | both ways | `t` | `internal/agent/agent.go:1433` |
-| `avail` | agent to gateway | `avail`: `state` (`serving` or `paused`), optional `reason` (`schedule` or `drain`), `until` and `schedule` (`spec`, `zone`). With sharing hours the first `hello` carries it too. A pause and a drain send `paused` before the agent refuses a call (ADR 0026) | `internal/agent/avail.go` |
+| `avail` | agent to gateway | `avail`: `state` (`serving` or `paused`), optional `reason` (`schedule`, `manual` or `drain`), `until` and `schedule` (`spec`, `zone`). With sharing hours or a pause by hand the first `hello` carries it too. A pause and a drain send `paused` before the agent refuses a call (ADR 0026, ADR 0107) | `internal/agent/avail.go` |
 | `loaded` | agent to gateway | `loaded`: the shared models Ollama has loaded, in card order, left out when none is; on Ollama, at each connection's start and whenever the list changes | `internal/agent/warm.go:134-139` |
 
 The card holds no secret (`internal/proto/frame.go:109-158`). Frame types the agent does not handle are ignored (`internal/agent/agent.go:1427-1461`).
@@ -377,6 +390,8 @@ The card holds no secret (`internal/proto/frame.go:109-158`). Frame types the ag
 | `configure` | none | `--config`, `--engine`, `--model`, `--online`, `--engine-key-fd`, `--json` | With `--online` alone, saves the sharing hours and nothing else. Otherwise updates the saved `engine_base_url`, `models` and `share_all` in `config.json` while keeping `server`, `box` and `token` unchanged, requiring no new enrollment code; the next `ct-agent run` publishes the refreshed card in its opening `hello` | the engine on loopback | `cmd/ct-agent/main.go:67`, `:253-257`; `internal/agent/agent.go:881-961` |
 | `run` | none | `--config`, `--keep-alive`, `--no-preload`, `--rescan-every`, `--token-stdin`, `--token-fd`, `--online`, `--engine-key-fd`, `--events` | Serves the box until Ctrl-C, or until the calls in flight end after SIGTERM | WebSocket `/agent/connect`; the engine on loopback | `cmd/ct-agent/main.go:68`, `:153`, `:258-259`; `internal/agent/agent.go:1063-1114` |
 | `status` | none | `--config` | Prints the box, agent version, server, API address, sharing summary, engine, box status on the gateway and file permission warnings | `GET /api/boxes/<box>`; the engine on loopback | `cmd/ct-agent/main.go`; `internal/agent/agent.go` |
+| `pause` | none | `--config` | Sets `paused` in `config.json`: a running agent stays connected and takes no new call until `resume` ([Pausing by hand](#pausing-by-hand)). Says whether an agent runs | none | `cmd/ct-agent/main.go`; `internal/agent/pause.go` |
+| `resume` | none | `--config` | Clears `paused`. Outside the sharing hours it says that the box stays paused, and until when | none | `cmd/ct-agent/main.go`; `internal/agent/pause.go` |
 | `stop` | none | `--config` | Reads the lock file's holder PID and sends `SIGTERM`, so a running `ct-agent run` drains (on Windows it ends the process), and waits up to 5 s for the lock to go | none | `cmd/ct-agent/main.go`; `internal/agent/lifecycle.go` |
 | `service <install\|remove>` | exactly 1 (`install` or `remove`) | `--config` | Writes or removes an opt-in macOS launchd plist or Linux systemd user unit and prints the load/enable hint | none | `cmd/ct-agent/main.go`; `internal/agent/lifecycle.go` |
 | `update` | none | `--server`, `--check`, `--no-restart`, `--json`, `--config` | Checks `/dl/SHA256SUMS`, downloads and verifies the platform binary and its executable header, swaps atomically (with Windows `.old` rollback), drains and restarts a user service that was running (launchd or systemd), leaves a stopped one alone, stops an agent run by hand, and prints the command for whatever is left to the producer | `GET /dl/SHA256SUMS`, `GET /dl/ct-agent-<os>-<arch>` | `cmd/ct-agent/main.go`; `internal/agent/update.go`; `internal/hw/service.go` |
@@ -493,7 +508,7 @@ A code keeps its meaning; a later release may add codes.
 | File mode | `0600`, set on the temporary file before anything is written | `internal/privfile/privfile.go:62-75` |
 | Folder mode | `0700` when the folder is created | `internal/privfile/privfile.go:30` |
 | Write method | JSON with two-space indent and a trailing newline, written to `.config-*.json` in the same folder, synced to disk, then renamed over the target | `internal/agent/agent.go:131-137`; `internal/privfile/privfile.go:28-42`, `:62-88` |
-| Written by | `enroll`, after the producer presses Confirm | `internal/agent/agent.go:830-837` |
+| Written by | `enroll`, after the producer presses Confirm; `configure`; `run --online`; `pause` and `resume` | `internal/agent/agent.go:830-837` |
 | Read by | `run` at start and after a refused token; `status`; `enroll`, to find an old token for the same server | `internal/agent/agent.go:1068`, `:1353`, `:1360`, `:973`, `:730` |
 | Missing file | `not enrolled: no configuration at <path>; run the command from your gateway's page, such as communitytokens.org, to enroll this computer` | `internal/agent/agent.go:116-118` |
 | Incomplete file | `run` refuses one with an empty `box` or `models`. With no `token` and none from `--token-stdin` or `--token-fd`, `run` says how to supply one, naming `--no-save-token` when `token_from_supervisor` is set | `internal/agent/agent.go:1079-1093` |
@@ -504,6 +519,7 @@ A code keeps its meaning; a later release may add codes.
 | `box` | string | no | The box name the gateway assigned | `internal/agent/agent.go:85`, `:830` |
 | `token` | string, left out when empty | **yes: the box token.** It lets this computer serve the box, and the agent prints it only once, at `enroll --no-save-token`, which leaves it out of the file | Sent as `Authorization: Bearer` on the WebSocket dial, and as `box_token` at a later redeem to the same server | `internal/agent/agent.go:80-86`, `:803-806`, `:832-834`, `:1413` |
 | `online` | string, left out when empty | no | The weekly sharing hours, as `--online` takes them; empty shares whenever `run` serves | `internal/agent/agent.go`; `internal/agent/hours.go` |
+| `paused` | boolean, left out when false | no | Set by `ct-agent pause` and cleared by `resume`: the box takes no new call | `internal/agent/agent.go`; `internal/agent/pause.go` |
 | `token_from_supervisor` | boolean, left out when false | no | Set by `enroll --no-save-token`: the file holds no `token`, and the supervisor of `ct-agent run` supplies it at each start. `status` then prints `Box token: supplied by the supervisor to ct-agent run (--token-stdin or --token-fd); not saved`, and `configure` accepts the file | `internal/agent/agent.go:87`, `:832-834`, `:864`, `:987-988` |
 | `models` | list of strings | no | The shared model names; enroll writes one | `internal/agent/agent.go:88`, `:830` |
 | `engine_base_url` | string | no | The engine address enroll found, such as `http://127.0.0.1:11434` | `internal/agent/agent.go:89`, `:830` |
@@ -586,6 +602,7 @@ Caddy's log filter deletes `Authorization`, `X-Redeem-Secret`, `X-Enroll-Code` a
 | `preloadWait` | 5 minutes | The preload, which Ollama answers once the model is loaded | `internal/agent/warm.go:41` |
 | `loadedEvery` | 10 s | Reads of Ollama's `/api/ps` while connected; every quarter keep-alive, at least 1 s apart, when a keep-alive under 40 s keeps the preloaded model loaded | `internal/agent/warm.go:36`, `:114-117` |
 | `hoursEvery` | 30 s | The longest wait between two looks at the sharing hours | `internal/agent/avail.go` |
+| `editedEvery` | 2 s | The wait between two looks at whether `config.json` was written | `internal/agent/avail.go` |
 | `PauseGrace` | 2 minutes | What a call in flight gets once the sharing hours end | `internal/agent/agent.go` |
 | `psWait` | 5 s | One read of `/api/ps` | `internal/agent/warm.go:38` |
 

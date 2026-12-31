@@ -107,8 +107,12 @@ func changeTime(now, at time.Time) string {
 	return at.Format("Mon 15:04")
 }
 
-// printHours prints status's lines on the saved hours, and nothing when there are none.
+// printHours prints status's lines on the saved hours and on a pause by hand, and nothing without either.
+// A pause leaves out what the hours do, since they serve nobody then.
 func (e Env) printHours(c Config) {
+	if c.Paused {
+		defer e.printf("Pause: %s\n", e.pausedLine())
+	}
 	if c.Online == "" {
 		return
 	}
@@ -118,8 +122,11 @@ func (e Env) printHours(c Config) {
 		return
 	}
 	now, zone := e.localNow()
-	open, next := s.At(now)
-	e.printf("Schedule: %s (%s)\nHours: %s\n", s, zone, hoursLine(now, open, next))
+	e.printf("Schedule: %s (%s)\n", s, zone)
+	if !c.Paused {
+		open, next := s.At(now)
+		e.printf("Hours: %s\n", hoursLine(now, open, next))
+	}
 }
 
 // hoursLine says whether the box serves at now, and when that changes unless next is zero.
@@ -134,36 +141,57 @@ func hoursLine(now time.Time, open bool, next time.Time) string {
 	return line
 }
 
-// readHours reads the box's hours from the configuration again. When the file or the hours in it do
-// not read, as while an editor saves it, the box keeps those it has, and one line says so for each
-// new fault.
+// readHours reads the box's hours and a pause by hand from the configuration again. When the file or the
+// hours in it do not read, as while an editor saves it, the box keeps those it has, and one line says so
+// for each new fault.
 func (r *runner) readHours() {
+	r.read = r.env.statConfig() // before the read, so a write during it shows at the next look
 	cfg, err := LoadConfig(r.env.ConfigPath)
 	s := r.sharing
 	if err == nil {
+		r.paused = cfg.Paused
 		s, err = savedHours(cfg)
 	}
 	if err != nil {
 		if r.badHours != err.Error() {
 			r.badHours = err.Error()
-			r.say("reading the sharing hours in %s: %v; keeping the hours %s", r.env.ConfigPath, err, r.sharing)
+			held := ""
+			if r.paused {
+				held = "; " + r.env.pausedLine()
+			}
+			r.say("reading the sharing hours in %s: %v; keeping the hours %s%s", r.env.ConfigPath, err, r.sharing, held)
 		}
 		return
 	}
 	r.sharing, r.badHours = s, ""
 }
 
-// hoursState is the box's sharing hours at one moment.
+// hoursState is what decides at one moment whether the box serves: its sharing hours and ct-agent pause.
 type hoursState struct {
-	now  time.Time // on the clock of the zone the computer is in
-	open bool
-	next time.Time           // when open changes, zero when unknown
-	info *proto.ScheduleInfo // nil without hours
+	now    time.Time // on the clock of the zone the computer is in
+	open   bool
+	next   time.Time           // when open changes, zero when unknown
+	info   *proto.ScheduleInfo // nil without hours
+	manual bool                // ct-agent pause holds the box
+}
+
+func (h hoursState) serves() bool { return h.open && !h.manual }
+
+// set reports whether there is more to say than that the box serves, as one with no hours and no pause
+// does.
+func (h hoursState) set() bool { return h.info != nil || h.manual }
+
+// until is when the box's state changes, zero when unknown, as the end of a pause by hand is.
+func (h hoursState) until() time.Time {
+	if h.manual {
+		return time.Time{}
+	}
+	return h.next
 }
 
 func (r *runner) hoursNow() hoursState {
 	now, zone := r.env.localNow()
-	h := hoursState{now: now}
+	h := hoursState{now: now, manual: r.paused}
 	h.open, h.next = r.sharing.At(now)
 	if !r.sharing.Always() {
 		h.info = &proto.ScheduleInfo{Spec: r.sharing.String(), Zone: zone}
@@ -171,22 +199,33 @@ func (r *runner) hoursNow() hoursState {
 	return h
 }
 
-func (h hoursState) line() string { return hoursLine(h.now, h.open, h.next) }
+// hoursText says what h does to the box.
+func (r *runner) hoursText(h hoursState) string {
+	switch {
+	case h.manual:
+		return r.env.pausedLine()
+	case h.info == nil:
+		return "serving again"
+	}
+	return hoursLine(h.now, h.open, h.next)
+}
 
 // avail is h as the gateway is told it.
 func (h hoursState) avail() *proto.Avail {
 	a := &proto.Avail{State: proto.StateServing, Schedule: h.info}
-	if !h.open {
+	switch {
+	case h.manual:
+		a.State, a.Reason = proto.StatePaused, proto.ReasonManual
+	case !h.open:
 		a.State, a.Reason = proto.StatePaused, proto.ReasonSchedule
 	}
-	if !h.next.IsZero() {
-		next := h.next.UTC()
-		a.Until = &next
+	if until := h.until().UTC(); !until.IsZero() {
+		a.Until = &until
 	}
 	return a
 }
 
 // same reports whether the gateway knows h once it has been told was.
 func (h hoursState) same(was hoursState) bool {
-	return h.open == was.open && h.next.Equal(was.next) && (h.info == nil) == (was.info == nil) && (h.info == nil || *h.info == *was.info)
+	return h.serves() == was.serves() && h.manual == was.manual && h.until().Equal(was.until()) && (h.info == nil) == (was.info == nil) && (h.info == nil || *h.info == *was.info)
 }

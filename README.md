@@ -110,7 +110,7 @@ A code from another gateway needs that gateway's address in front, as in `CT_SER
 
 </details>
 
-Press Ctrl-C to stop sharing. To start again, run `~/.communitytokens/bin/ct-agent run`. A computer that shares earns badges and has a page of its own, and its owner's calls go first on it.
+Press Ctrl-C to stop sharing. To start again, run `~/.communitytokens/bin/ct-agent run`. For a break, `~/.communitytokens/bin/ct-agent pause` keeps your computer connected and takes no calls, and `~/.communitytokens/bin/ct-agent resume` ends the break. A computer that shares earns badges and has a page of its own, and its owner's calls go first on it.
 
 <p>
   <a href="https://communitytokens.org/badges"><img src="web/img/badges/genesis-member@2x.png" width="88" height="31" alt="Badge: Genesis Member"></a>
@@ -127,6 +127,7 @@ The program is `~/.communitytokens/bin/ct-agent`, and on Windows `~\.communityto
 - **Choose your gateway.** Three community gateways are listed on the page and by `ct-agent gateways`, which also times each one from your computer. An invite code works only on the gateway that made it. Join another one with `ct-agent enroll CODE --gateway ID` and the code from the command on its own page. If `ct-agent` is open while you move, restart it. A second gateway on one computer takes a second `--config PATH` ([ADR 0063](docs/adr/0063-a-person-chooses-the-gateway-and-the-hub-vouches-for-its-address.md)).
 - **Invite a friend.** Once your computer has answered a call for somebody else, open its page, `https://communitytokens.org/hero/<box>`, and press Invite a friend. The link lets one computer in and works for 30 days ([ADR 0086](docs/adr/0086-owners-hand-out-invites.md)).
 - **Change or update.** `ct-agent configure` changes the models that you share and the program they run in, and `ct-agent update` fetches the newest version.
+- **Pause, stop, or run at login.** `ct-agent pause` lets the calls in flight finish and takes no new ones, yours included, until `ct-agent resume`. A restart leaves it paused. `ct-agent stop` ends a running agent. On macOS and Linux, `ct-agent service install` writes a service that runs the agent at login, and prints the command that starts it ([ADR 0107](docs/adr/0107-an-owner-pauses-stops-and-keeps-the-agent-running.md)).
 - **Leave.** `ct-agent leave` takes your computer off the network for good. It asks for your owner key, and offers to delete its files from your computer. Your ledger rows and showcase pages stay public ([ADR 0069](docs/adr/0069-a-producer-takes-their-own-box-off-the-network.md)).
 - **Run it from another program.** An app can keep the box token in its own keyring with `enroll --no-save-token` and `run --token-stdin` ([ADR 0021](docs/adr/0021-supervisor-held-box-token.md)), and read JSON lines with `--json` and `run --events json` ([ADR 0038](docs/adr/0038-ct-agent-reports-in-json-lines-and-drains-on-sigterm.md)).
 

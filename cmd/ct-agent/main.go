@@ -7,6 +7,8 @@
 //	ct-agent run [--keep-alive DURATION] [--no-preload] [--rescan-every DURATION] [--token-stdin | --token-fd N]
 //	             [--online SCHEDULE] [--engine-key-fd N] [--events json] [--config PATH]
 //	ct-agent status [--config PATH]
+//	ct-agent pause [--config PATH]
+//	ct-agent resume [--config PATH]
 //	ct-agent stop [--config PATH]
 //	ct-agent service <install|remove> [--config PATH]
 //	ct-agent update [--server URL] [--check] [--no-restart] [--json] [--config PATH]
@@ -54,6 +56,10 @@ Usage:
                                                        --rescan-every DURATION reads the engine's models
                                                        again on that interval (default 30s; 0 turns it off)
   ct-agent status                                      show the box, the engine and whether the box is online
+  ct-agent pause                                       take no new calls until ct-agent resume: a running ct-agent
+                                                       stays connected, finishes the calls in flight and has
+                                                       Ollama unload its models; the pause outlasts a restart
+  ct-agent resume                                      end the pause; closed sharing hours still hold the box
   ct-agent stop                                        stop a running ct-agent for this configuration
   ct-agent service <install|remove>                    write or remove an opt-in launchd or systemd user unit
   ct-agent update [--server URL] [--check] [--no-restart] [--json]
@@ -136,6 +142,8 @@ var synopsis = map[string]string{
 	"run": "ct-agent run [--keep-alive DURATION] [--no-preload] [--rescan-every DURATION] [--token-stdin | --token-fd N] " +
 		"[--online SCHEDULE] [--engine-key-fd N] [--events json] [--config PATH]",
 	"status":    "ct-agent status [--config PATH]",
+	"pause":     "ct-agent pause [--config PATH]",
+	"resume":    "ct-agent resume [--config PATH]",
 	"stop":      "ct-agent stop [--config PATH]",
 	"service":   "ct-agent service <install|remove> [--config PATH]",
 	"update":    "ct-agent update [--server URL] [--check] [--no-restart] [--json] [--config PATH]",
@@ -180,7 +188,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case "version", "--version":
 		_, _ = fmt.Fprintf(stdout, "ct-agent %s (%s)\n", agent.Version, agent.Revision)
 		return 0
-	case "gateways", "enroll", "configure", "run", "status", "stop", "service", "update", "recommend", "leave", "uninstall":
+	case "gateways", "enroll", "configure", "run", "status", "pause", "resume", "stop", "service", "update", "recommend", "leave", "uninstall":
 	default:
 		_, _ = fmt.Fprintf(stderr, "ct-agent: unknown command %q\n\n%s", cmd, usage)
 		return 2
@@ -373,7 +381,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if msg != "" {
 		return usageError(msg)
 	}
-	want := map[string]int{"gateways": 0, "enroll": 1, "configure": 0, "run": 0, "status": 0, "stop": 0, "service": 1, "update": 0, "recommend": 0, "leave": 0, "uninstall": 0}[cmd]
+	want := map[string]int{"gateways": 0, "enroll": 1, "configure": 0, "run": 0, "status": 0, "pause": 0, "resume": 0, "stop": 0, "service": 1, "update": 0, "recommend": 0, "leave": 0, "uninstall": 0}[cmd]
 	if len(pos) != want {
 		return failed(2, &event.Failure{Code: event.CodeUsage, Message: "Usage: " + synopsis[cmd]},
 			func() { _, _ = fmt.Fprintf(stderr, "Usage: %s\n", synopsis[cmd]) })
@@ -455,6 +463,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		if errors.Is(err, agent.ErrNotEnrolled) {
 			return 1 // Status said why
 		}
+	case "pause":
+		err = agent.Pause(ctx, env)
+	case "resume":
+		err = agent.Resume(ctx, env)
 	case "stop":
 		err = agent.Stop(ctx, env)
 	case "service":

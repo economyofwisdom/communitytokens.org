@@ -77,6 +77,7 @@ const (
 const (
 	ReasonDrain    = "drain"    // the agent is stopping
 	ReasonSchedule = "schedule" // the producer's sharing hours are over
+	ReasonManual   = "manual"   // the producer ran ct-agent pause, and no time is known
 )
 
 // Notice is a gateway-to-agent message explaining an available update, an unsupported agent

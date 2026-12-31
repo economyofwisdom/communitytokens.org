@@ -7,6 +7,9 @@ it too, and the pages show a paused box. Amended 2026-12-30: the pages of
 ADR 0094 show it on the shelf of heroes, the leaderboard and the map's list
 too. Amended 2026-12-30 (#229), with the schedule built: where the schedule
 travels, what a pause unloads, and how far ahead a change is looked for.
+Amended 2026-12-31 by ADR 0107 (#260): an owner can pause a box by hand too,
+with the reason `manual`, and a running agent sees a written `config.json`
+within about 2 seconds.
 
 ## Context
 
@@ -34,7 +37,8 @@ not know (`Hub.read`).
 - ct-agent takes `--online SCHEDULE` in a subset of the OpenStreetMap
   `opening_hours` syntax, such as `Mo-Fr 18:00-08:00; Sa,Su 00:00-24:00`,
   on the computer's local clock. `config.json` keeps it, and a running agent
-  reads it again every 30 seconds. `enroll`, `configure` and `run` each
+  reads it again every 30 seconds, and once the file was written (ADR 0107).
+  `enroll`, `configure` and `run` each
   write the flag to the file, so the latest write wins. `run` writes it
   before it takes the run lock, so a second `run --online` still changes the
   hours of the first. `configure --online` with no other setting saves the
@@ -101,7 +105,8 @@ not know (`Hub.read`).
   cannot earn it.
 - With an older gateway a paused box answers 503 itself, and its online
   hours include paused time until the gateway updates.
-- A schedule change takes up to 30 seconds to apply.
+- A schedule change takes about 2 seconds to apply (ADR 0107), and a new time
+  zone up to 30.
 - Anyone can read a box's hours and time zone in the public API, so they
   show when its producer shares the computer, and the zone's name tells the
   region even when the producer declared no place.

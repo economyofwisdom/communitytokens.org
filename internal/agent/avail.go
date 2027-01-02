@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -13,18 +14,23 @@ import (
 )
 
 // The box's state (#229, ADR 0026): an agent tells the gateway with an avail frame when it stops
-// taking new calls while its connection stays open, for its sharing hours or for a drain, and when it
-// takes them again. One goroutine per connection, follow, decides and sends the state. Calls are
-// refused only after a pause is out, so the gateway hears why before the first refusal, and they are
-// taken again before a resume is.
+// taking new calls while its connection stays open, for its sharing hours, for the producer's own pause
+// (#260, ADR 0107) or for a drain, and when it takes them again. One goroutine per connection, follow,
+// decides and sends the state. Calls are refused only after a pause is out, so the gateway hears why
+// before the first refusal, and they are taken again before a resume is.
 
 const (
-	// drainRetryAfter is the Retry-After on a call refused during a drain. A drain has no known end;
-	// most are a restart for an update, which has the box back within it.
-	drainRetryAfter = 30 * time.Second
-	// hoursEvery is how often run reads its sharing hours and the computer's time zone again. A computer
+	// openRetryAfter is the Retry-After on a call refused with no known end: during a drain, where most are a
+	// restart for an update that has the box back within it, and during the producer's own pause. Without one
+	// the gateway counts the refusal as a failure of the box.
+	openRetryAfter = 30 * time.Second
+	// hoursEvery is how often run reads its sharing hours, the producer's pause and the computer's time
+	// zone again: a read of one small file. A producer who pauses wants the computer back now, and one
 	// that slept through a change applies it within this of waking.
-	hoursEvery = 30 * time.Second
+	hoursEvery = 2 * time.Second
+	// tellPerMinute is how many changes follow sends in a minute. The gateway ends a connection that
+	// sends more than 10 avail frames in one, and a drain may add its own.
+	tellPerMinute = 8
 )
 
 // errHoursOver ends the calls still in flight once the grace after the sharing hours is over.
@@ -45,22 +51,19 @@ type refusal struct {
 
 // answer refuses request id at now.
 func (no *refusal) answer(send func(proto.Frame) error, id uint64, now time.Time) {
-	var wait time.Duration
-	switch {
-	case no.drained:
-		wait = drainRetryAfter
-	case !no.until.IsZero():
+	wait := openRetryAfter
+	if !no.until.IsZero() {
 		wait = max(no.until.Sub(now), time.Second)
 	}
-	var header map[string]string
-	if wait > 0 {
-		header = map[string]string{"Retry-After": strconv.Itoa(int((wait + time.Second - 1) / time.Second))}
-	}
-	replyWith(send, id, http.StatusServiceUnavailable, no.msg, header)
+	replyWith(send, id, http.StatusServiceUnavailable, no.msg,
+		map[string]string{"Retry-After": strconv.Itoa(int((wait + time.Second - 1) / time.Second))})
 }
 
-// hoursRefusal is the refusal of a call outside the sharing hours h.
+// hoursRefusal is the refusal of a call while h has the box paused.
 func hoursRefusal(h hoursState) *refusal {
+	if h.paused {
+		return &refusal{msg: "the producer paused this box"}
+	}
 	return &refusal{msg: "box is outside its sharing hours", until: h.next}
 }
 
@@ -74,7 +77,7 @@ type gate struct {
 
 func newGate(h hoursState) *gate {
 	g := &gate{calls: map[uint64]*call{}}
-	if !h.open {
+	if !h.serving() {
 		g.no = hoursRefusal(h)
 	}
 	return g
@@ -105,7 +108,7 @@ func (g *gate) leave(id uint64, c *call) {
 }
 
 // settle closes quiet when no call it waits for is left: every call for a drain, and all but the reads
-// of video jobs for the sharing hours. The caller holds g.mu.
+// of video jobs for a pause. The caller holds g.mu.
 func (g *gate) settle() {
 	if g.quiet == nil {
 		return
@@ -174,7 +177,8 @@ func (g *gate) count() int {
 
 // following is what follow works on for one connection.
 type following struct {
-	hours hoursState // what the gateway knows
+	hours hoursState  // what the gateway knows
+	told  []time.Time // when look sent a change, in the last minute
 	door  *gate
 	codec *proto.Codec
 	stop  <-chan struct{} // closes when the connection has ended
@@ -186,16 +190,17 @@ type following struct {
 	done  chan struct{}      // closes once that work has returned
 }
 
-// follow keeps one connection to the box's sharing hours until ctx ends, for a stop or a drain, or the
-// connection does. Every hoursEvery, and when the hours change, it reads them again and tells the
-// gateway what is new. Inside them warm runs; at their end the calls in flight get PauseGrace, and once
-// the last has ended Ollama unloads what the agent had it keep. calls is the context of the engine
-// calls, which a stop ends at once.
+// follow keeps one connection to the box's sharing hours and the producer's pause until ctx ends, for a
+// stop or a drain, or the connection does. Every hoursEvery, and when the hours change, it reads them
+// again and tells the gateway what is new. While the box serves warm runs. At the end of the hours the
+// calls in flight get PauseGrace, and in a pause by hand they have no limit; once the last has ended
+// Ollama unloads what the agent had it keep. calls is the context of the engine calls, which a stop
+// ends at once.
 func (r *runner) follow(ctx, calls context.Context, f *following) {
 	f.done = make(chan struct{})
 	close(f.done)
-	r.relay.resting.Store(!f.hours.open)
-	if f.hours.open {
+	r.relay.resting.Store(!f.hours.serving())
+	if f.hours.serving() {
 		f.beside(calls, f.warm)
 	} else {
 		_, quiet := f.door.shut(hoursRefusal(f.hours))
@@ -233,9 +238,10 @@ func (f *following) beside(calls context.Context, do func(context.Context)) {
 	}()
 }
 
-// unloadOnce is the work beside the calls outside the sharing hours: it unloads what the agent had
+// unloadOnce is the work beside the calls while the box is paused: it unloads what the agent had
 // Ollama keep once quiet closes.
 func (r *runner) unloadOnce(quiet <-chan struct{}) func(context.Context) {
+	r.relay.dropExpired()
 	return func(ctx context.Context) {
 		select {
 		case <-quiet:
@@ -256,35 +262,59 @@ func (f *following) nextLook(now time.Time) time.Duration {
 	return wait
 }
 
-// look reads the hours, and tells the gateway and the gate what has changed.
+// mayTell counts a change to send at now, and reports false when tellPerMinute have gone out in the
+// last minute.
+func (f *following) mayTell(now time.Time) bool {
+	f.told = slices.DeleteFunc(f.told, func(t time.Time) bool { return now.Sub(t) >= time.Minute })
+	if len(f.told) >= tellPerMinute {
+		return false
+	}
+	f.told = append(f.told, now)
+	return true
+}
+
+// look reads the hours, and tells the gateway and the gate what has changed. A change over the limit
+// of mayTell waits: the box stays as the gateway knows it, and a later look sends what holds then.
 func (r *runner) look(calls context.Context, f *following) {
 	r.readHours()
 	was, h := f.hours, r.hoursNow()
+	changed := !h.same(was)
+	if changed && !f.mayTell(h.now) {
+		held := was
+		held.now, held.next = h.now, time.Time{} // a next that is past would have nextLook wait for nothing
+		h, changed = held, false
+	}
 	f.hours = h
 	switch {
-	case h.same(was):
-	case !h.open && was.open:
+	case !changed:
+	case !h.serving() && was.serving():
 		r.relay.resting.Store(true)
 		r.sendAvail(calls, f.codec, h.avail())
-		n, quiet := f.door.shut(hoursRefusal(h))
-		if n > 0 {
-			f.cutAt = h.now.Add(r.env.PauseGrace)
-		}
+		_, quiet := f.door.shut(hoursRefusal(h))
 		f.beside(calls, r.unloadOnce(quiet))
 		r.say("%s", h.line())
-	case h.open && !was.open:
-		f.cutAt = time.Time{}
+	case h.serving() && !was.serving():
 		r.relay.resting.Store(false)
 		f.door.open()
 		r.sendAvail(calls, f.codec, h.avail())
 		f.beside(calls, f.warm)
 		r.say("%s", h.line())
-	default: // other hours, or another time of the next change
-		if !h.open {
+	default: // paused for another reason, other hours, or another time of the next change
+		if !h.serving() {
 			f.door.tell(hoursRefusal(h))
 		}
 		r.sendAvail(calls, f.codec, h.avail())
-		r.say("sharing hours: %s; %s", r.sharing, h.line())
+		if h.paused != was.paused {
+			r.say("%s", h.line())
+		} else {
+			r.say("sharing hours: %s; %s", r.sharing, h.line())
+		}
+	}
+	switch { // the hours alone set the calls in flight a limit, paused by hand or not
+	case h.open:
+		f.cutAt = time.Time{}
+	case was.open && f.door.count() > 0:
+		f.cutAt = h.now.Add(r.env.PauseGrace)
 	}
 	if !f.cutAt.IsZero() && !h.now.Before(f.cutAt) {
 		f.cutAt = time.Time{}

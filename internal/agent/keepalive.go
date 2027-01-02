@@ -26,6 +26,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"time"
@@ -59,7 +60,7 @@ func (rl *relay) forget(model string) {
 }
 
 // refreshDue reports whether a call through /v1 for model is due a refresh: the engine is Ollama,
-// the keep-alive is above 0, the box is inside its sharing hours, and the model's last refresh or
+// the keep-alive is above 0, the box is not paused, and the model's last refresh or
 // native chat is at least half the keep-alive old. A refresh that is due counts from now, so calls
 // that end together send one. forwardMethod asks before the call's end frame.
 func (rl *relay) refreshDue(model string) bool {
@@ -84,24 +85,26 @@ func (rl *relay) refresh(ctx context.Context, model string) {
 	rl.ask(ctx, model, rl.keepAlive, refreshWait, "keep it loaded", "asked Ollama to keep it loaded for "+spoken(rl.keepAlive))
 }
 
-// unloadKept asks Ollama to unload each model that is loaded for the agent's own keep-alive, once the
-// box's sharing hours are over. A call within half a keep-alive of the last one the agent sent goes
-// without (refreshDue) and restarts it at Ollama, so one can last a keep-alive and a half. A model
-// loaded after that is another program's, and stays.
+// dropExpired forgets each model whose keep-alive from the agent has run out, as a pause begins. A call
+// within half a keep-alive of the last one the agent sent goes without (refreshDue) and restarts it at
+// Ollama, so one can last a keep-alive and a half. A model loaded after that is another program's, and
+// stays.
+func (rl *relay) dropExpired() {
+	rl.keptMu.Lock()
+	defer rl.keptMu.Unlock()
+	maps.DeleteFunc(rl.keptAt, func(_ string, at time.Time) bool { return rl.now().Sub(at) >= rl.keepAlive*3/2 })
+}
+
+// unloadKept asks Ollama to unload each model that was loaded for the agent's own keep-alive when the
+// pause began (dropExpired), or that a call since has had it keep. The calls in flight then may have
+// run for longer than the keep-alive, and Ollama starts it again as each one ends.
 func (rl *relay) unloadKept(ctx context.Context) {
 	rl.keptMu.Lock()
-	var models []string
-	for m, at := range rl.keptAt {
-		if rl.now().Sub(at) < rl.keepAlive*3/2 {
-			models = append(models, m)
-		} else {
-			delete(rl.keptAt, m)
-		}
-	}
+	models := slices.Collect(maps.Keys(rl.keptAt))
 	rl.keptMu.Unlock()
 	slices.Sort(models)
 	for _, m := range models {
-		if rl.ask(ctx, m, 0, refreshWait, "unload it", "asked Ollama to unload it until the sharing hours begin again") {
+		if rl.ask(ctx, m, 0, refreshWait, "unload it", "asked Ollama to unload it until the box shares again") {
 			rl.forget(m)
 		}
 	}
@@ -110,7 +113,7 @@ func (rl *relay) unloadKept(ctx context.Context) {
 // ask sends Ollama POST /api/generate with model, the keep-alive keep and no prompt, within wait,
 // and prints one line with the model's name: done when Ollama answers 200, else that asking it to
 // do what failed. It reports false, and prints nothing, when ctx ended first: a stop, a dropped
-// connection or a change of the sharing hours cut the call short. A model a rescan withdrew gets no
+// connection or a change of the box's state cut the call short. A model a rescan withdrew gets no
 // such call, an unload included: Ollama may pass it on to another computer now (ADR 0103).
 func (rl *relay) ask(ctx context.Context, model string, keep, wait time.Duration, what, done string) bool {
 	if !rl.isShared(model) {
